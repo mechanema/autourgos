@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+# shuck configuration: https://github.com/ewhauser/shuck
+
+[lint]
+# By default shuck enables every rule outside the Style (S) category. Add Style
+# rules one by one: `--select ALL` reports far more than it helps.
+extend-select = [
+  "S001", # SC2086: unquoted variable expansion
+  "S004", # SC2046: unquoted command substitution
+  "S005", # SC2006: legacy backticks instead of $(...)
+]
+
+[format]
+# The default indents with tabs.
+indent-style = "space"
+indent-width = 2

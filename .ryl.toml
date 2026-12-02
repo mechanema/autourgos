@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+# github-actions preset, written by ryl 0.30.0
+
+# Shared by the indentation rule and the formatter.
+indent-width = 2
+
+# GitHub Actions workflows
+[files]
+yaml = ["*.yaml", "*.yml", ".yamllint"]
+
+[lint.rules]
+anchors = "enable"
+braces = "enable"
+
+# Upstream examples omit initial markers: https://github.com/actions/starter-workflows/blob/main/ci/node.js.yml
+document-start = "disable"
+
+colons = "enable"
+commas = "enable"
+document-end = "disable"
+empty-lines = "enable"
+empty-values = "disable"
+float-values = "disable"
+hyphens = "enable"
+
+key-duplicates = "enable"
+key-ordering = "disable"
+# Starter workflow conventions: https://github.com/actions/starter-workflows/blob/main/ci/node.js.yml
+line-length = "disable"
+new-line-at-end-of-file = "enable"
+new-lines = "enable"
+octal-values = "disable"
+trailing-spaces = "enable"
+
+[lint.rules.comments]
+level = "warning"
+# One space before an inline comment, as the formatter writes it (comment-spacing).
+min-spaces-from-content = 1
+
+[lint.rules.comments-indentation]
+level = "warning"
+
+[lint.rules.truthy]
+level = "warning"
+# Starter workflow conventions: https://github.com/actions/starter-workflows/blob/main/ci/node.js.yml
+check-keys = false
+
+[lint.rules.brackets]
+# Starter workflow conventions: https://github.com/actions/starter-workflows/blob/main/ci/node.js.yml
+max-spaces-inside = 1
+
+[lint.rules.indentation]
+# Starter workflow conventions: https://github.com/actions/starter-workflows/blob/main/ci/node.js.yml
+indent-sequences = "whatever"
+
+[lint.rules.merge-keys]
+# Workflow merge keys unsupported: https://github.com/rhysd/actionlint/blob/main/parse.go
+level = "error"
+
+[lint.rules.quoted-strings]
+extra-required-flow = ['[?:]']
+required = false
+
+# Formatter settings imported from the former yamlfmt configuration with
+# `ryl --migrate-configs --migrate-from yamlfmt`: flush (indentless) sequences,
+# one blank line at most, quotes kept as written.
+[format]
+brace-spacing = false
+comment-spacing = 1
+comment-starting-space = "preserve"
+dash-on-own-line = false
+document-end = "preserve"
+document-start = "remove"
+indent-sequences = false
+keep-quotes = true
+line-ending = "native"
+mapping-expand = "never"
+mapping-style = "preserve"
+max-blank-lines = 1
+preview = false
+property-order = "anchor-first"
+prose-wrap = "never"
+quote-style = "preserve"
+sequence-expand = "never"
+sequence-style = "preserve"
