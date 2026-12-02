@@ -170,12 +170,15 @@ Decided by [ADR-0002]. The crate, the provider and the credentials are decided i
   It does not run an agent harness.
 - One step is one model call and the tool calls it asks for. Each step is stored before the next one starts, and the
   loop continues on an alarm.
-- The loop lives in `krixis-agent`, which builds for Wasm and native, so the run's Durable Object and the local runner
-  ([#23]) run the same code. Like the run state machine, the loop does no I/O: each step returns the commands to run,
-  such as a model call or a tool call, and their results come back as events.
+- The run state machine of `krixis-core` sequences the steps: a model call, then each tool call with its policy
+  verdict, then the next model call ([#40]). `krixis-agent` sits between the state machine and the model, and builds
+  for Wasm and native, so the run's Durable Object and the local runner ([#23]) share it. It builds each Anthropic
+  Messages request from the agent's conversation, turns the reply into the step the state machine reads (tool calls, or
+  the end of the agent's turn) and its usage into a cost, and turns tool outputs into tool results. It does no I/O
+  itself: the model client sits behind a trait, with an implementation that replays recorded responses.
 - Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `krixis-sandbox-agent`.
-- Model calls go through Cloudflare AI Gateway, to the Anthropic Messages API (`/anthropic/v1/messages`). The model
-  client sits behind a trait, so another provider needs only another implementation.
+- Model calls go through Cloudflare AI Gateway, to the Anthropic Messages API (`/anthropic/v1/messages`). Another
+  provider needs only another implementation of the model client trait.
 - The Anthropic key is stored in AI Gateway (bring your own key, backed by Secrets Store). The Worker holds only the
   gateway token, and the sandbox holds neither. The gateway requires authentication and provider credentials, so a
   request without a stored key fails instead of falling back to Unified Billing. Payload logging is off, so the gateway
@@ -245,7 +248,7 @@ crate of its own ([#33]).
 | `krixis-core`           | Artifact contracts, identifiers, pure run state machine                            | Wasm and native |
 | `krixis-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                | Wasm and native |
 | `krixis-decider`        | Decision Model trait, mock and adapters                                            | Wasm            |
-| `krixis-agent`          | Agent loop of the Architect, the Coder and the Critic, with no I/O ([#33])         | Wasm and native |
+| `krixis-agent`          | Model side of the agent loop: requests, replies, tool results, no I/O ([#33])      | Wasm and native |
 | `krixis-sandbox-client` | Client of the sandbox agent, from the run Durable Object                           | Wasm            |
 | `krixis-sandbox-agent`  | HTTP server inside the Container                                                   | Native          |
 | `krixis-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003]) | Wasm            |
@@ -1359,6 +1362,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [#24]: https://github.com/mechanema/krixis/issues/24
 [#25]: https://github.com/mechanema/krixis/issues/25
 [#33]: https://github.com/mechanema/krixis/issues/33
+[#40]: https://github.com/mechanema/krixis/issues/40
 [#47]: https://github.com/mechanema/krixis/pull/47
 [#49]: https://github.com/mechanema/krixis/pull/49
 [#50]: https://github.com/mechanema/krixis/issues/50
