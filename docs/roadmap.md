@@ -19,7 +19,7 @@ its blockers or in a later one. The [dependency table](#dependency-table) lists 
 - [ADR-0001]: the orchestrator is written in Rust and runs in one Durable Object per run ([#4]).
 - [ADR-0002]: the agent loop of the Architect, the Coder and the Critic runs in that Durable Object. The sandbox runs
   tools and holds no credential ([#5]).
-- [ADR-0003]: a run starts when an authorized person applies the `autourgos:run` label. A separate Worker,
+- [ADR-0003]: a run starts when an authorized person applies the `autourgos/run` label. A separate Worker,
   `autourgos-ingress`, checks the sender before anything is enqueued ([#13]).
 
 All three are accepted.
@@ -30,7 +30,7 @@ The MVP is the smallest factory that opens a verified pull request a human can m
 
 **In the MVP:**
 
-- **One trigger.** The `autourgos:run` label on an issue, with the sender checked at ingress. A comment from the
+- **One trigger.** The `autourgos/run` label on an issue, with the sender checked at ingress. A comment from the
   requester or a maintainer resumes a paused run ([ADR-0003], [#13]).
 - **One repository.** `managed_repositories` holds one entry. Every GitHub write is checked against it ([#14]).
 - **Rust only.** The target repository is a Rust project. Its hard gates run cargo commands, read from the repository's
@@ -114,7 +114,7 @@ GitHub until phase 3.
 
 **Done when:**
 
-- An authorized person applies `autourgos:run` to an issue of a test repository. The run ends with its patch and
+- An authorized person applies `autourgos/run` to an issue of a test repository. The run ends with its patch and
   decision records in R2, and a row in the D1 run index.
 - A label from a sender who is not authorized enqueues nothing ([#13]).
 - A redelivered webhook reaches the same run and starts nothing new ([#20]).
@@ -149,7 +149,7 @@ The factory acts on one real repository, as an outside contributor, under the op
 
 **Done when:**
 
-- An authorized person applies `autourgos:run` to an issue of the managed repository. The factory opens a pull request
+- An authorized person applies `autourgos/run` to an issue of the managed repository. The factory opens a pull request
   from its fork, and the pull request cannot merge without a human approval ([#15]).
 - A run that needs a clarification posts its question, and a comment from the requester resumes it ([#13]).
 - A write to a repository outside `managed_repositories` is refused, and the audit job reports any write missing from
@@ -257,7 +257,7 @@ Blockers come from the GitHub issue dependencies, checked on 2026-12-02. [#4] is
   the skeleton.
 - **Role names on GitHub.** The ingress reads the sender's role, and [ADR-0003] leaves the exact role names to confirm.
   Until they are confirmed, phase 2 can rely on the static allow-list.
-- **Removing the label.** Whether removing `autourgos:run` cancels a run is left open by [ADR-0003], [#16] and [#19].
+- **Removing the label.** Whether removing `autourgos/run` cancels a run is left open by [ADR-0003], [#16] and [#19].
 - **Gate configuration.** Its file name, its format, and whether it joins the built-in forbidden paths ([#11]) are open.
 - **Reference set.** Where it lives (in this repository or in a fixture repository) and who labels the expected
   verdicts are open.

@@ -1,0 +1,867 @@
+# Autourgos Specification
+
+Autourgos is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. A
+human reviews every pull request and decides to merge it.
+
+Status: work in progress, last updated on 2026-12-02. The tracking issue is [#25].
+
+## How to Read This Specification
+
+- Each section starts with the records and issues that decide it.
+- **Decided** means an accepted Architecture Decision Record (ADR) in [`docs/adr`](adr/README.md): [ADR-0001] for
+  [#4], [ADR-0002] for [#5] and [ADR-0003] for [#13].
+- **Proposed** means an open issue. The text states what the issue proposes. It can change before the issue is closed.
+- **Proposed here** means this specification proposes the point, and no issue or ADR covers it yet. These points wait
+  for the maintainer's review.
+- Every point that is still undecided is listed in [Open Questions](#13-open-questions).
+- Facts about Cloudflare, `workers-rs` and GitHub were checked on 2026-12-02, and each one links its source.
+  `workers-rs` means release v0.9.0 (2026-11-11), the latest release on that date.
+
+## Contents
+
+1. [Purpose and Scope](#1-purpose-and-scope)
+2. [Principles](#2-principles)
+3. [Glossary](#3-glossary)
+4. [Architecture](#4-architecture)
+5. [Trust Boundaries and Credentials](#5-trust-boundaries-and-credentials)
+6. [Run Lifecycle](#6-run-lifecycle)
+7. [Gates](#7-gates)
+8. [Artifact Contracts](#8-artifact-contracts)
+9. [GitHub Integration](#9-github-integration)
+10. [Operations](#10-operations)
+11. [Platform Constraints](#11-platform-constraints)
+12. [Roadmap and Evaluation](#12-roadmap-and-evaluation)
+13. [Open Questions](#13-open-questions)
+
+## 1. Purpose and Scope
+
+Decided by [ADR-0001] and [ADR-0003]. Proposed in [#15] and [#24].
+
+### What Autourgos Does
+
+Autourgos takes an intent and returns a pull request that passed every gate. An intent comes from one of three sources:
+
+- a GitHub issue that an authorized person labels `autourgos/run` ([ADR-0003]);
+- a schedule that the operator defines in the Worker configuration ([ADR-0003]);
+- a command from the `autourgos` command-line tool. How the command authenticates is open ([ADR-0003]).
+
+Each intent becomes a run. The run plans the change, writes it in a sandbox, checks it and opens a pull request. A human
+reviews the pull request and decides whether to merge it.
+
+### Non-Goals
+
+Autourgos never:
+
+- merges a pull request;
+- pushes to a protected branch. It pushes to a fork that it owns, never to a managed repository ([#15]);
+- approves its own pull requests, or bypasses branch protection. GitHub does not let a pull request author approve their
+  own pull request ([GitHub: required reviews]). Rulesets on each managed repository require a human approval ([#15]);
+- changes repository roles or collaborators. Its GitHub App has no permission to do so ([ADR-0003]).
+
+### MVP Scope
+
+[#24] proposes a narrow first version:
+
+- one trigger: the `autourgos/run` label on an issue;
+- one managed repository;
+- Rust projects only.
+
+The roadmap ([`docs/roadmap.md`][roadmap]) orders the work. See [Roadmap and Evaluation](#12-roadmap-and-evaluation).
+
+## 2. Principles
+
+Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#9], [#17] and [#19].
+
+1. **Verify, then Decide, then Generate.** Deterministic checks run first. A Decision Model only answers what no
+   deterministic check can answer. A generative model writes plans and code, and each of its outputs goes through the
+   checks. No blocking predicate depends on a Decision Model alone ([#9]).
+2. **No code change without a validated plan.** The Coder starts only after the plan passed the plan gate. A short track
+   still writes a light plan, and that plan goes through the same gate ([#19]).
+3. **Every input is untrusted.** Issue text, comments, repository content, tool output and model output are data, never
+   instructions. Decision Models read the same untrusted text, so injected text can sway them ([#9]). The agents can
+   neither read nor change who is authorized ([ADR-0003]).
+4. **Least privilege at each hop.** Each component holds only the credentials its job needs. The sandbox holds none
+   ([ADR-0002]). Only the ingress holds the allow-lists ([ADR-0003]). GitHub tokens are minted per run, with the minimum
+   permissions ([#15]).
+5. **Every transition is auditable.** The run's Durable Object is the single source of truth for a run ([ADR-0001]).
+   Transitions and decision records are append-only and tamper-evident ([#17]).
+
+## 3. Glossary
+
+| Term               | Meaning                                                                                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Intent             | A request to change one repository, normalized by the ingress: its source, repository, issue, requester and constraints. Stored as `intent.json`.          |
+| Run                | One attempt to turn one intent into a pull request. One Durable Object holds its state ([ADR-0001]).                                                       |
+| `run_id`           | The identifier of a run. It is derived from the trigger and names the run's Durable Object ([#20]).                                                        |
+| Requester          | The person whose label started the run. It is not the issue author ([ADR-0003]).                                                                           |
+| Phase              | The named state of a run, such as planning or waiting for a human. [#19] fixes the names.                                                                  |
+| Event              | An input to the state machine: a webhook, the result of a command, or a timer that fired ([ADR-0001]).                                                     |
+| Command            | An action that the state machine asks for: a model call, a sandbox call, a GitHub write. The Durable Object runs it and feeds the result back as an event. |
+| Control plane      | The Workers and Durable Objects of Autourgos. They hold every credential.                                                                                  |
+| Sandbox            | The Cloudflare Container that runs builds, tests and file operations for one run. It holds no credential ([#6], [ADR-0002]).                               |
+| Agent              | A generative model in a tool-use loop. The Architect plans, the Coder writes code and the Critic reviews it ([ADR-0002]).                                  |
+| Hard gate          | A deterministic check with a pass or fail result, and no model: format, lint, tests, secret scan, final diff ([#9], [#10]).                                |
+| Decision Model     | A model that answers closed questions (yes or no, a choice, a score) with a confidence ([#8]).                                                             |
+| Decision gate      | A gate that asks a Decision Model the questions of a rubric and turns the answers into a verdict ([#18]).                                                  |
+| Rubric             | A versioned list of questions for a decision gate, with the expected answers, and the questions that block ([#18], [#21]).                                 |
+| Decision record    | The stored result of a decision gate: rubric, provider, model, answers with their confidence, and verdict ([#8], [#17]).                                   |
+| Verdict            | The outcome of a gate. Each gate has its own set of outcomes ([#19]).                                                                                      |
+| Managed repository | A repository listed in `managed_repositories`. Autourgos writes to no other repository, except its own fork ([#14], [#15]).                                |
+
+## 4. Architecture
+
+Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#6], [#8], [#20] and [#21].
+
+```mermaid
+flowchart LR
+    gh["GitHub webhooks"] --> ingress["autourgos-ingress Worker"]
+    ingress --> queue[("Intake queue")]
+    queue --> consumer["autourgos-worker: queue consumer"]
+    consumer --> run["Run Durable Object, one per run_id"]
+    run --> sandbox["Sandbox Container: autourgos-sandbox-agent"]
+    run --> llm["LLM provider or AI Gateway"]
+    run --> decider["Decision Model provider"]
+    run --> api["GitHub API, one client"]
+    run --> r2[("R2: run artifacts")]
+    run --> d1[("D1: run index")]
+    cron["Cron jobs: audit, stuck runs"] -.-> api
+    cron -.-> d1
+```
+
+### Ingress Worker and Queue
+
+Decided by [ADR-0003]. Proposed in [#20].
+
+- `autourgos-ingress` is a Worker of its own. It checks the webhook signature, the kill switch, the event, the
+  repository and the sender, then enqueues the intent. [GitHub Integration](#9-github-integration) gives the order.
+- It answers GitHub at once. GitHub expects a `2XX` answer within 10 seconds ([ADR-0003]).
+- A Cloudflare Queue sits between the ingress and the orchestrator ([#20]). The queue consumer, in `autourgos-worker`,
+  delivers each message to the run's Durable Object.
+- A queue consumer retries a failed message 3 times by default (`max_retries`), with an optional delay (`retry_delay`).
+  After the last retry, the message goes to a dead-letter queue if one is configured, and is deleted otherwise. When one
+  message of a batch fails, the whole batch is retried, unless messages were acknowledged one by one
+  ([Queues: batching and retries], [Queues: dead letter queues]).
+- `workers-rs` supports queue consumers behind its `queue` feature (`#[event(queue)]`), and retries with a delay
+  (`QueueRetryOptions`) ([workers-rs `worker-macros`], [workers-rs `queue.rs`]).
+- [#20] proposes retries with backoff and a dead-letter queue. A delivery that arrives twice does no harm: the `run_id`
+  names the Durable Object, and the Durable Object drops an event it already applied ([ADR-0001]).
+
+### Run Orchestrator
+
+Decided by [ADR-0001].
+
+- One Durable Object per `run_id` is the single source of truth for the run: phase, counters, budget and diff hashes.
+- The state machine is a pure function in `autourgos-core`: `(state, event) -> (state, commands)`. It does no I/O and
+  reads no clock. The Durable Object passes the time and new identifiers in as inputs.
+- Each event goes through the same loop: load the state, drop the event if it was already applied, run the transition,
+  store the new state with the pending commands in one transaction, run the commands, and feed each result back as an
+  event. Each command carries an idempotency key.
+- Every deadline is a row of a schedule table in SQLite storage. The single alarm of the object is set to the earliest
+  row.
+- Long work never runs inside a handler. The Durable Object starts it, records it as in flight, and resumes when its
+  result arrives as an event.
+- The Durable Object is not a public endpoint. Events reach it from the queue consumer, after the ingress checks.
+
+### Agents and LLM Access
+
+Decided by [ADR-0002].
+
+- The Architect, the Coder and the Critic run their tool-use loop in the run's Durable Object. The sandbox runs tools.
+  It does not run an agent harness.
+- One step is one model call and the tool calls it asks for. Each step is stored before the next one starts, and the
+  loop continues on an alarm.
+- Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `autourgos-sandbox-agent`.
+- The LLM key comes from Workers Secrets, from Secrets Store or from AI Gateway stored keys. It never reaches the
+  sandbox.
+- The Durable Object counts the usage of each model call, and stops the run when the budget is spent.
+- The LLM provider, and whether calls go through AI Gateway, are open ([ADR-0002]).
+
+### Sandbox
+
+Proposed in [#6]. Credentials decided by [ADR-0002].
+
+- The sandbox is a Cloudflare Container owned by the run's Durable Object. Autourgos drives it from Rust.
+- The `workers-rs` `Container` exposes `running`, `start`, `wait_for_exit`, `destroy`, `signal` and `get_tcp_port`. Its
+  startup options are `entrypoint`, `enable_internet` and `env`. It has no `exec` ([ADR-0002],
+  [workers-rs `container.rs`]).
+- The container image runs `autourgos-sandbox-agent`, a native Rust HTTP server. It exposes exec (argv, working
+  directory, timeout, output limits), read, write and diff ([#6]).
+- `autourgos-sandbox-client` reaches the agent through `get_tcp_port`, from the run's Durable Object.
+- The agent resolves real paths, symlinks included, before any read or write. It refuses paths outside the workspace.
+- Containers start with `enable_internet(false)`. How a build fetches its dependencies is open ([#6], [ADR-0002]).
+- A long command cannot be one blocking call, because each step must fit in one alarm. How the agent starts a command
+  and reports its result is open ([ADR-0002]).
+
+### Storage
+
+Decided by [ADR-0001] and [ADR-0003]. Proposed in [#7], [#8], [#14], [#21] and [#22].
+
+| Store                                 | Holds                                                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Durable Object SQLite storage         | Run state, applied event ids, pending commands, schedule table ([ADR-0001]).                                   |
+| R2                                    | Run artifacts under `runs/<run_id>/`: intent, plans, decision records, patches, large tool outputs, full logs. |
+| D1, bound to `autourgos-worker`       | Run index, one row per run, updated on each phase change ([ADR-0001]). Calibration scores ([#8]).              |
+| D1, bound only to `autourgos-ingress` | Requester records ([ADR-0003]).                                                                                |
+| A Durable Object for GitHub writes    | Daily write count per repository ([#14]).                                                                      |
+
+The run index is a derived view. When it disagrees with the run's Durable Object, the Durable Object wins
+([ADR-0001]). Workers stream artifacts from and to R2, and never hold a whole repository or diff in memory ([#21]).
+
+### Decision Providers
+
+Proposed in [#8].
+
+- `autourgos-decider` defines a `Decider` trait. It takes a rubric and a context, and returns a decision record.
+- A mock decider serves tests and the local mode ([#23]).
+- A fallback decider uses a generative model with constrained decoding on a JSON Schema, where answers are `enum`
+  values.
+- A provider adapter is written only after reading the provider's published API contract. Each candidate is a
+  hypothesis, not a supported provider. On 2026-12-02:
+  - the AI/ML API documentation has a page for Jev (model id `typesafe/jev`), with a `POST /v1/decisions` endpoint
+    ([Jev on AI/ML API]);
+  - the OpenAI API reference has a "Create a decision" page (`POST /v1/decisions`), where only `gpt-6-luna` is
+    supported ([OpenAI API: decisions]);
+  - [#8] found no published source for `gemini-decision-1`. This specification did not check it again.
+- Thresholds are set per provider, model and rubric version, and calibrated against a labelled set. Calibration scores,
+  such as the Brier score, are stored in D1.
+- The decision cache key hashes canonical JSON, and includes the provider, the model version and the rubric version.
+
+### Workspace
+
+The repository holds one binary crate today. The workspace below is the target layout. It follows [#3], with the ingress
+split out of `autourgos-worker` as [ADR-0003] requires.
+
+| Crate                      | Role                                                                                    | Target          |
+| -------------------------- | --------------------------------------------------------------------------------------- | --------------- |
+| `autourgos-core`           | Artifact contracts, identifiers, pure run state machine                                 | Wasm and native |
+| `autourgos-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                     | Wasm and native |
+| `autourgos-decider`        | Decision Model trait, mock and adapters                                                 | Wasm            |
+| `autourgos-sandbox-client` | Client of the sandbox agent, from the run Durable Object                                | Wasm            |
+| `autourgos-sandbox-agent`  | HTTP server inside the Container                                                        | Native          |
+| `autourgos-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003])      | Wasm            |
+| `autourgos-worker`         | Queue consumer and run Durable Object                                                   | Wasm            |
+| `autourgos`                | Command-line tool and local runner ([#23])                                              | Native          |
+
+Which crate holds the agent loop, and which Worker hosts the cron jobs, are open. See
+[Open Questions](#13-open-questions).
+
+## 5. Trust Boundaries and Credentials
+
+Decided by [ADR-0002] and [ADR-0003]. Proposed in [#7], [#12], [#14] and [#15].
+
+### Who Holds Which Credential
+
+| Component                                     | Holds                                                                                                                                                                                                                                                      | Never holds                                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `autourgos-ingress`                           | Webhook secret (Worker secret). Static allow-list and maintainer list (Worker configuration). Requester records (its own D1). Role lookup credential: a separate GitHub App with the "Metadata" permission (read) only. Producer side of the intake queue. | LLM keys, Decision Model keys, the factory's GitHub App key.                                                                                            |
+| `autourgos-worker` and the run Durable Object | LLM provider keys or an AI Gateway token ([ADR-0002]). Decision Model keys ([ADR-0002]). The factory's GitHub App private key, in Workers Secrets or Secrets Store, and the per-run installation tokens ([#15]). R2 and D1 bindings.                       | Webhook secret, allow-lists, requester records, role lookup credential, producer side of the intake queue, any Cloudflare API token with "Queues Edit". |
+| Sandbox                                       | Nothing.                                                                                                                                                                                                                                                   | Every credential: no LLM key, no AI Gateway token, no Decision Model key, no GitHub token ([ADR-0002], [#7]).                                           |
+
+- A Durable Object's `env` holds the bindings of the Worker that defines it. This is why the ingress is a Worker of its
+  own ([ADR-0003]).
+- A Cloudflare API token with "Queues Edit" can publish to a queue over HTTP, so none reaches the orchestrator or the
+  sandbox ([ADR-0003]).
+- The factory's GitHub App has no permission to change repository roles or collaborators ([ADR-0003]).
+- Where the cron jobs run, and which credentials they hold, is open ([#16]).
+
+### Trust Boundaries
+
+1. **GitHub to the ingress.** The ingress checks the signature before it parses anything, then authorizes the sender.
+   The payload stays untrusted after these checks ([ADR-0003]).
+2. **Ingress to the orchestrator.** Only `autourgos-ingress` can write to the intake queue ([ADR-0003]).
+3. **Run Durable Object to the sandbox.** Every tool call passes the policy checks first ([#11], [#12]). The sandbox has
+   no credential and no internet access. Its output is untrusted ([ADR-0002], [#6]).
+4. **Control plane to model providers.** Model output is untrusted. The budget is checked before each call
+   ([ADR-0002]).
+5. **Control plane to GitHub.** One client checks every write against `managed_repositories` and a daily cap ([#14]).
+   Commits go to a fork ([#15]).
+
+### Git Flow
+
+Proposed in [#7] and [#15].
+
+1. The control plane downloads the repository tarball at the target commit. It hands the tarball to the sandbox through
+   R2 or through the sandbox agent.
+2. The sandbox produces a binary-safe patch. The control plane stores it in R2 under `runs/<run_id>/`.
+3. The control plane runs the final diff gate ([#10]).
+4. The control plane creates blobs, a tree and a commit on the fork with the GitHub Git Data API, points a branch at the
+   commit, and opens the pull request from the fork. A blob accepts `utf-8` or `base64` content. A tree entry has a mode:
+   `100644`, `100755`, `040000`, `160000` or `120000` ([GitHub: blobs], [GitHub: trees], [GitHub: commits],
+   [GitHub: references]). The final diff gate rejects the modes it does not allow before any of these calls.
+5. No GitHub token appears in the sandbox environment, files or logs. A test asserts it ([#7]). Commands that reach
+   GitHub, such as `git clone`, `git fetch` and `git push`, are denied in the sandbox ([#12]).
+
+## 6. Run Lifecycle
+
+Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#18] and [#19].
+
+### States
+
+The diagram is proposed here, from the gates of [#18] and the gaps listed in [#19]. Its phase names are placeholders:
+[#19] fixes the names and the transitions. Any phase can also move to `Escalated` when a limit is reached, and to
+`Paused` when the kill switch is on ([#16]).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Triage
+    Triage --> AwaitingHuman: clarification needed
+    Triage --> Planning
+    AwaitingHuman --> Triage: requester or maintainer answers
+    AwaitingHuman --> Closed: no answer before the deadline
+    Planning --> PlanGate
+    PlanGate --> Coding: plan passes
+    PlanGate --> Planning: plan fails, attempts left
+    PlanGate --> Escalated: plan fails, no attempts left
+    Coding --> HardGates
+    HardGates --> Coding: a gate fails, rounds left
+    HardGates --> CriticReview: every gate passes
+    CriticReview --> Coding: changes asked
+    CriticReview --> PrReviewGate: approved
+    PrReviewGate --> PullRequestOpened: ready or draft
+    PrReviewGate --> Coding: fixable, rounds left
+    PrReviewGate --> Escalated: blocked
+    PullRequestOpened --> [*]
+    Escalated --> [*]
+    Closed --> [*]
+```
+
+- The tool watchdog runs at each shell command of the Coder. It is a check inside `Coding`, not a phase ([#12]).
+- The hard gates include the final diff gate ([#10]).
+- [#19] proposes that a fix after a pull request review rejection goes through the hard gates, then straight back to the
+  pull request review gate, without the Critic.
+- `Escalated` hands the run to a human without opening a pull request.
+
+### Events and Commands
+
+Decided by [ADR-0001]. The exact types live in `autourgos-core`.
+
+| Kind    | Examples                                                                                                                           |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Event   | A new intent from the queue. A comment that resumes a run. The result of a command. A timer that fired.                            |
+| Command | Call a model. Call a decider. Call the sandbox agent. Write an artifact to R2. Write to GitHub. Set a timer. Update the run index. |
+
+### Waiting for a Human
+
+Decided by [ADR-0001] and [ADR-0003].
+
+- A run that waits for a human is in the `AwaitingHuman` phase.
+- A `created` comment resumes it when its author is the requester or a maintainer. A maintainer has the Maintain or
+  Admin role on the repository, or is on the static maintainer list.
+- The requester must still pass the rules that start a run. Edited comments are ignored. The comment reaches the agents
+  as untrusted input.
+- A deadline in the schedule table closes the run if nobody answers. Its value is open ([#19]).
+
+### Limits
+
+| Limit              | Rule                                                                                                       | Status                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Budget             | The run's Durable Object counts the usage of each model call, and stops the run when the budget is spent.  | Decided ([ADR-0002])                                                      |
+| Budget metering    | Check an estimate before each LLM, Decision Model or container call. Charge the reported cost after it.    | Proposed ([#19])                                                          |
+| Duration           | A maximum duration per run. Time spent waiting for a human does not count.                                 | Proposed ([#19])                                                          |
+| Plan attempts      | A bounded number of plans, then escalate.                                                                  | Proposed ([#19]); the meaning of the bound is open                        |
+| Remediation rounds | A maximum number of rounds back to the Coder, then escalate.                                               | Proposed ([#19])                                                          |
+| Sterile loop       | Stop when a new diff has the same hash as any earlier iteration. This also catches an A, B, A oscillation. | Proposed ([#19]); the diff hashes live in the Durable Object ([ADR-0001]) |
+| Human wait         | A deadline closes the run.                                                                                 | Decided ([ADR-0001]); the value is open ([#19])                           |
+
+Alarms can fire up to a minute late during maintenance or failover, so deadlines are not precise to the second
+([ADR-0001]).
+
+## 7. Gates
+
+Decided by [ADR-0002]. Proposed in [#9], [#10], [#11], [#12], [#18] and [#24].
+
+Hard gates run first. Decision gates only run on what the hard gates let through ([#9]).
+
+### Hard Gates
+
+| Gate        | Check                                                                                                                   | Runs in       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Format      | The repository's formatter, in check mode.                                                                              | Sandbox       |
+| Lint        | The repository's linter.                                                                                                | Sandbox       |
+| Tests       | The repository's test suite.                                                                                            | Sandbox       |
+| Secret scan | A secret scanner, gitleaks or equivalent. A Decision Model question on secrets may stay, as a second layer only ([#9]). | Sandbox       |
+| Final diff  | `autourgos-policy` checks the paths and file modes of the final diff ([#10]).                                           | Control plane |
+
+- For the MVP, the format, lint and test commands are those of a Rust project, through `cargo` ([#24]).
+- [#24] proposes to make these commands configurable per managed repository. Autourgos reads them from the default
+  branch only, never from the branch the agent changed.
+- The first four gates run in the sandbox, next to the code the Coder wrote. The final diff gate runs in the control
+  plane, on the patch.
+
+### Final Diff Gate
+
+Proposed in [#10]. This gate is the authoritative scope check before any pull request. A check of a path string at each
+tool call misses symlinks, and does not see what git will commit. For example, `src/api/../../infra/x` normalizes to
+`infra/x`.
+
+`autourgos-policy` reads the equivalent of `git diff --name-status` with renames, and the file modes, of the final diff.
+It rejects:
+
+- paths outside `allowed_paths` or inside `forbidden_paths`, on both sides of a rename;
+- symlinks (mode `120000`);
+- new executables (mode `100755`);
+- submodule changes (mode `160000`);
+- changes under `.git/`.
+
+Path normalization rejects absolute paths and `..` escapes of the repository root. Forbidden wins over allowed. An
+empty `allowed_paths` denies everything. The path check at each tool call stays, as early feedback to the Coder.
+Property-based tests cover path normalization.
+
+### Forbidden Paths
+
+Proposed in [#11].
+
+`autourgos-policy` ships a built-in forbidden list. An intent adds to it with its own `forbidden_paths`, and cannot
+remove an entry. Only an explicit override, set by a maintainer and logged, can allow one of these paths for one run.
+
+| Pattern                                               | Why                                                                                                                                                            |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.git/**`                                             | Git internals.                                                                                                                                                 |
+| `.gitmodules`                                         | Submodules.                                                                                                                                                    |
+| `**/.gitattributes`                                   | Filter drivers run `clean` and `smudge` commands. Git reads these files in each directory, not only at the root ([gitattributes]).                             |
+| `.github/workflows/**`                                | GitHub Actions workflows ([GitHub: about workflows]).                                                                                                          |
+| `**/.cargo/config.toml`, `**/.cargo/config`           | Cargo reads them in the current directory and every parent, also without the `.toml` extension. They set `runner` and `rustc-wrapper` ([Cargo configuration]). |
+| `**/rust-toolchain.toml`, `**/rust-toolchain`         | rustup reads both names to choose the toolchain ([rustup overrides]).                                                                                          |
+| `**/build.rs`                                         | Cargo compiles and runs a package's build script before it builds the package ([Cargo build scripts]).                                                         |
+| `Makefile`                                            | Build commands.                                                                                                                                                |
+| `.pre-commit-config.yaml`                             | Hook commands.                                                                                                                                                 |
+| `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS` | Review rules. GitHub reads the file in any of these three places ([GitHub: code owners]).                                                                      |
+| `**/Cargo.lock`                                       | Lockfiles, nested ones included.                                                                                                                               |
+
+The list is a starting point. A manifest can name a build script other than `build.rs` ([Cargo manifest: build]), so
+the list is not complete yet. See [Open Questions](#13-open-questions).
+
+**Glob syntax.** [#11] asks for a documented syntax. This specification proposes:
+
+- A pattern is a path relative to the repository root, with `/` as separator. It never starts with `/` and never
+  contains `..`.
+- `*` matches any run of characters inside one path segment. It never matches `/`.
+- `**` is a whole segment. It matches zero or more segments: `a/**` matches every path under `a/`, and `**/x` matches
+  `x` at any depth, the root included.
+- `?` matches one character other than `/`.
+- Every other character matches itself.
+- Patterns match the normalized path. Whether matching ignores case is open.
+
+### Command Allowlist
+
+Proposed in [#12].
+
+- A command is an argv array. The program is a bare name, without `/`.
+- Each rule names a program, an optional subcommand, the denied arguments, and whether the command needs review.
+- The verdict is allow, review or deny. A command that matches no rule is denied.
+- Allowed programs can still run arbitrary code with some arguments, and the rules deny them. [#12] lists examples,
+  checked against each tool's own help: `find -exec` runs a program, `rg --pre` runs a command on each file,
+  `git diff --ext-diff` runs an external diff helper, and `git -c` and `cargo --config` override configuration that can
+  name a command, such as a filter driver ([gitattributes]) or `build.rustc-wrapper` ([Cargo configuration]).
+- A review verdict asks the tool watchdog decision gate. It allows the command only on a confident "safe" answer. Any
+  other answer blocks it ([#18]).
+- Commands that reach GitHub are denied in the sandbox. The control plane does them ([#7]).
+
+### Decision Gates
+
+Proposed in [#18].
+
+| Gate                     | When                                                | What it decides                                                        |
+| ------------------------ | --------------------------------------------------- | ---------------------------------------------------------------------- |
+| Triage gate              | When a run starts or resumes                        | The kind of intent, its complexity, the track, the need to clarify     |
+| Plan gate                | After the Architect writes a plan                   | Whether the plan meets its criteria                                    |
+| Tool watchdog            | At each command that the allowlist marks for review | Whether the command is safe                                            |
+| Pull request review gate | After the hard gates and the Critic                 | Ready pull request, draft pull request, back to the Coder, or escalate |
+
+**Confidence bands and aggregation.** Each answer falls in a band: confident (at or above a high threshold), uncertain,
+or low (below a low threshold). The thresholds are set per provider, model and rubric version, and calibrated ([#8]).
+Their values are open. [#18] proposes these rules:
+
+- Fail closed. When a blocking predicate is in the low band, escalate to a human without opening a pull request. Even a
+  draft pull request is public, and could publish a secret.
+- The pull request review gate is ready only when every blocking predicate is confident and has the expected answer.
+- A confident low quality score gives a draft pull request, with the item highlighted.
+- The plan gate score is the share of criteria met. A criterion is met when its answer is confident and expected, or
+  when its score is at or above its minimum. Any failed blocking predicate fails the gate.
+- The tool watchdog allows a command only on a confident "safe" answer.
+- At triage, a `security` intent forces the full track and a human review. A complexity answer at low confidence also
+  forces the full track.
+- A remediation choice at low confidence escalates to a human.
+- Each gate has its own set of outcomes ([#19]).
+
+### Rubrics
+
+Proposed in [#8] and [#21].
+
+- Rubrics are YAML files under `rubrics/`. The build validates them and compiles them to JSON. The Worker never parses
+  YAML.
+- Each rubric has a version. The version is part of the decision cache key, with the provider and the model version.
+
+## 8. Artifact Contracts
+
+Proposed here. [#7], [#17], [#20] and [#22] name these artifacts, but no issue fixes their fields. The fields below are
+a first version, and `autourgos-core` will own the schemas.
+
+Every artifact records the time and identifiers that the Durable Object passed in. `autourgos-core` reads no clock
+([#21]).
+
+### `intent.json`
+
+| Field                              | Meaning                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- |
+| `run_id`                           | The run identifier ([#20]).                                                                 |
+| `source`                           | `label`, `schedule` or `command`.                                                           |
+| `delivery_id`                      | The `X-GitHub-Delivery` header of the triggering delivery, for a label ([#20]).             |
+| `repository`                       | Owner and name. It must be in `managed_repositories` ([ADR-0003]).                          |
+| `issue`                            | Number, title and body. Title and body are untrusted.                                       |
+| `requester`                        | Login of the sender of the label event ([ADR-0003]).                                        |
+| `authorized_by`                    | The rule that allowed the sender: static allow-list or repository role ([ADR-0003]).        |
+| `base`                             | Default branch and target commit ([#7]).                                                    |
+| `allowed_paths`, `forbidden_paths` | Scope of the change ([#10], [#11]).                                                         |
+| `overrides`                        | Built-in forbidden paths that a maintainer allowed for this run, with who and when ([#11]). |
+| `limits`                           | Budget, maximum duration, plan attempts, remediation rounds ([#19]).                        |
+| `received_at`                      | When the ingress accepted the trigger.                                                      |
+
+### `plan.json`
+
+| Field        | Meaning                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| `run_id`     | The run identifier.                                                                              |
+| `attempt`    | The plan attempt number.                                                                         |
+| `track`      | Light or full ([#19]).                                                                           |
+| `summary`    | What the change does, in a few sentences.                                                        |
+| `steps`      | Ordered steps. Each step names the files it touches.                                             |
+| `files`      | Every path the plan will touch, so that `autourgos-policy` can check it before the Coder starts. |
+| `tests`      | Tests to add or change.                                                                          |
+| `acceptance` | The checks that show the intent is met.                                                          |
+
+### `decision_record.json`
+
+| Field        | Meaning                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| `run_id`     | The run identifier.                                                                                  |
+| `seq`        | Position of the record in the run.                                                                   |
+| `gate`       | The decision gate.                                                                                   |
+| `rubric`     | Rubric id and version.                                                                               |
+| `provider`   | Decision Model provider, model name and model version ([#8]).                                        |
+| `cache_key`  | Hash of the canonical JSON of the rubric, provider, model and context ([#8]).                        |
+| `answers`    | For each question: the answer, its confidence, its band, whether it blocks, and the expected answer. |
+| `verdict`    | The outcome of the gate.                                                                             |
+| `prev_hash`  | Hash of the previous record of the run, if the hash chain is chosen ([#17]).                         |
+| `decided_at` | When the decision was made.                                                                          |
+
+### R2 Layout
+
+Proposed here: each key is written once and never overwritten. R2 bucket locks block overwrites, so this layout keeps
+them usable ([#17]). [#7] puts the patch under `runs/<run_id>/`, and [#22] names the `context/` prefix.
+
+```text
+runs/<run_id>/
+  intent.json
+  plans/<attempt>.json
+  decisions/<seq>-<gate>.json
+  patches/<iteration>.patch
+  context/<id>                  large tool outputs (#22)
+  logs/<seq>-<gate>.log         full hard gate logs (#22)
+```
+
+### `run_id`
+
+Proposed in [#20].
+
+- A `run_id` starts with `autourgos-` and uses only `[a-z0-9-]`, so it is safe in R2 keys.
+- It is derived from the trigger, for example a digest of the repository, the issue and the delivery id. The digest and
+  the inputs for schedules and commands are open.
+- It names the run's Durable Object through `id_from_name`, so creating the same run twice reaches the same object
+  ([ADR-0001]).
+- A redelivered webhook keeps the same `X-GitHub-Delivery` header, so a redelivery does not start a second run
+  ([ADR-0003]).
+
+## 9. GitHub Integration
+
+Decided by [ADR-0003]. Proposed in [#14] and [#15].
+
+### Triggers and Authorization
+
+Decided by [ADR-0003]. The ingress handles each delivery in this order. An error at any step denies, and nothing is
+enqueued.
+
+1. Read the raw body. Verify `X-Hub-Signature-256` with the webhook secret, in constant time. Answer `401` to a missing
+   or wrong signature, before any JSON parsing.
+2. Check the kill switch ([#16]).
+3. Keep only `issues` with `labeled` and the label `autourgos/run`, and `issue_comment` with `created`. Answer `2XX` and
+   drop every other event.
+4. Check that the repository is in `managed_repositories`.
+5. Deny the factory's own GitHub App and bot account.
+6. Authorize the sender.
+7. Enqueue the normalized intent, with the requester's login, the rule that allowed it and the delivery id. Answer
+   `2XX`.
+
+**Labels.** The trigger label is `autourgos/run`. Every GitHub label that the factory defines or applies follows the
+form `autourgos/<name>`.
+
+**Who may start a run.** Any one of these rules grants access:
+
+1. The static allow-list of GitHub logins. An empty list grants nothing.
+2. The sender's role on the repository, read from `GET /repos/{owner}/{repo}/collaborators/{username}/permission`.
+   The check reads `role_name`, never `permission`. It accepts Triage, Write, Maintain and Admin. It denies the Moderate
+   role and custom roles.
+
+A sender of type `Bot` or `Organization` passes only through the static allow-list. Repositories owned by a personal
+account rely on the static allow-list until their `role_name` values are confirmed.
+
+**Who may resume a run.** The requester or a maintainer. See [Waiting for a Human](#waiting-for-a-human).
+
+**Denied senders.** The ingress logs the denial and answers `2XX`. It posts nothing on the issue.
+
+**Issue templates.** Templates must not apply `autourgos/run`.
+
+**Schedules.** A schedule has no sender to check. The operator defines it in the Worker configuration.
+
+### Managed Repositories and Daily Write Cap
+
+The ingress check of `managed_repositories` is decided ([ADR-0003]). The rest is proposed in [#14]:
+
+- The control plane has one GitHub client. Every write (comment, branch, commit, pull request, label) checks its target
+  against `managed_repositories`, ignoring case. It refuses a target it cannot resolve.
+- An empty list denies every write.
+- A daily write cap per repository, kept in a Durable Object, stops the writes and alerts when it is reached.
+- The token's repository selection equals `managed_repositories`, so GitHub rejects what the in-band check misses.
+
+### Pull Requests from a Fork
+
+Proposed in [#15].
+
+- Commits go to a fork owned by the factory. Pull requests target the managed repository from that fork. For a
+  pull request across repositories, `head` takes the form `username:branch` ([GitHub: create a pull request]).
+- Workflows triggered from a fork get no secrets, except `GITHUB_TOKEN`, and that token is read-only in pull requests
+  from forks ([GitHub: secrets in Actions], [GitHub: pull_request event]).
+- The control plane mints a GitHub App installation token per run, with the minimum permissions. GitHub lets the request
+  name the repositories (`repositories` or `repository_ids`) and the `permissions`. An installation token expires one
+  hour after it is created ([GitHub: installation tokens]).
+- The App private key lives in Workers Secrets or in Secrets Store.
+- Branch protection or rulesets on every managed repository require a human approval. The bot can neither approve nor
+  bypass them.
+- The deployment documentation lists these settings as a checklist.
+
+## 10. Operations
+
+Decided by [ADR-0001] and [ADR-0003]. Proposed in [#16], [#17] and [#21].
+
+### Audit Job, Stuck-Run Detector and Kill Switch
+
+Proposed in [#16].
+
+- Cron Triggers run a Worker's `scheduled()` handler on a schedule ([Cron Triggers]). `workers-rs` exposes it as
+  `#[event(scheduled)]` ([workers-rs `worker-macros`]).
+- **Audit job.** A cron job asks GitHub what the bot account did. It alerts on any write outside
+  `managed_repositories`, or missing from the run ledger.
+- **Stuck-run detector.** A cron job finds runs that stay in a non-terminal phase past a threshold, and escalates them.
+  It reads the run index, which is a derived view, so the run's Durable Object has the last word ([ADR-0001]).
+- **Kill switch.** One global switch, checked at the ingress ([ADR-0003]) and before every model or GitHub call. It
+  stops new runs and pauses running ones.
+- **Shut-off procedure.** Revoke the GitHub App installation, revoke the LLM keys, turn on the kill switch, and rotate
+  every secret before turning the factory back on.
+
+### Audit Trail and Retention
+
+Proposed in [#17].
+
+- Decision records and transitions are append-only. Two options make them tamper-evident: each record carries the hash
+  of the previous one (one hash chain per run), or R2 bucket locks protect the objects.
+- R2 bucket locks prevent the deletion and the overwrite of objects, for a period or indefinitely. A rule can cover a
+  prefix. Locks do not prevent new objects. Lock rules take precedence over lifecycle rules ([R2 bucket locks]).
+- Each data kind has a retention period set in code: run artifacts, decision records, traces, logs and sandbox
+  snapshots. The values are open.
+- OpenTelemetry exports leave out or redact prompts and diffs by default.
+
+### Observability
+
+Decided by [ADR-0001].
+
+- The run's Durable Object writes one row per run to the D1 run index on each phase change.
+- Workers traces and logs are exported over OpenTelemetry ([Workers OpenTelemetry export]).
+- Spans of pure computation show no duration in Rust Workers, unless they include I/O ([#21]).
+
+## 11. Platform Constraints
+
+### Rust as Wasm in a Worker
+
+Proposed in [#21].
+
+- **Memory.** An isolate has 128 MB, and several Durable Objects of the same class can share it ([ADR-0002]). Workers
+  stream artifacts from and to R2.
+- **Bundle size.** Heavy crates, such as a regex engine, a YAML parser or a full HTTP client, grow the Worker and its
+  startup time. CI tracks the Worker bundle size.
+- **Clock.** `std::time::SystemTime::now()` panics on `wasm32-unknown-unknown`: the standard library uses its
+  unsupported time module there ([Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]). `autourgos-core` and
+  `autourgos-policy` take time and identifiers as inputs.
+- **Targets.** The workspace builds `wasm32-unknown-unknown` for the Worker crates and native for
+  `autourgos-sandbox-agent` and `autourgos`. CI checks each target ([#6]), and runs
+  `cargo check --target wasm32-unknown-unknown` on the Worker crates.
+- **Rubrics.** Compiled to JSON at build time. See [Rubrics](#rubrics).
+
+### Durable Object Limits
+
+Decided by [ADR-0001] and [ADR-0002].
+
+- An object has one alarm at a time. Alarms run at least once.
+- An alarm handler has a 15-minute wall time limit, and 30 seconds of CPU by default, up to 5 minutes. Time spent
+  waiting on I/O does not count as CPU time.
+- In-memory state is lost on eviction, on a crash and on a code update.
+- So each agent step fits in one alarm, and long sandbox commands run outside the handler.
+
+### Containers
+
+Decided by [ADR-0002]. Proposed in [#6].
+
+- The `workers-rs` `Container` has no `exec`. `autourgos-sandbox-agent` provides it over HTTP.
+- A container started with `enable_internet(false)` can only send the HTTP and HTTPS requests that an outbound
+  intercept handles. `workers-rs` has no intercept API, and the Rust path to one is not confirmed ([ADR-0002]).
+
+### Agent Context
+
+Proposed in [#22].
+
+- A tool output above a size threshold is stored under `runs/<run_id>/context/`. The conversation keeps a preview and a
+  reference.
+- A `retrieve_context` tool reads a stored output back, by range.
+- Hard gate diagnostics sent to the Coder keep the first errors. The full log stays in R2.
+
+### Local Mode
+
+Proposed in [#23].
+
+- Traits cover storage, sandbox, decider, LLM and clock.
+- Local implementations: files instead of R2 and D1; a Docker container or a local process running
+  `autourgos-sandbox-agent`; the mock decider; recorded LLM responses.
+- `autourgos run --local <intent.json>` runs from triage to patch, and writes the artifacts to a local directory.
+- Integration tests run this pipeline in CI without network access.
+
+## 12. Roadmap and Evaluation
+
+The roadmap lives in [`docs/roadmap.md`][roadmap] ([#24]). It orders the work in phases, and each phase ends with
+something that runs end to end. The first phase is a walking skeleton. A security phase and an evaluation harness follow.
+The roadmap also states the MVP scope and what the evaluation harness measures.
+
+## 13. Open Questions
+
+[ADR-0002] decided [#5], so the open questions start with its follow-ups.
+
+### Follow-Ups of Accepted ADRs
+
+These questions do not change the decisions. The issues named in each one answer them.
+
+From [ADR-0002]:
+
+1. If a hybrid design comes back: how a Rust Worker registers an outbound intercept. `workers-rs` has no API for it.
+2. Which LLM provider, and whether calls go through AI Gateway or straight to the provider.
+3. Where the loop reads the usage of each model call, and how usage converts to budget.
+4. How `autourgos-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
+5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
+6. Which existing harness, if any, would justify reopening the decision.
+7. How the sandbox fetches dependencies while `enable_internet(false)` is on ([#6]).
+8. Which crate holds the agent loop. A crate that builds for Wasm and native would let the local mode reuse it ([#23]).
+
+From [ADR-0003]:
+
+1. Which `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators on a repository owned
+   by a personal account. If they are not stable, read the `user.permissions` flags instead.
+2. Whether removing `autourgos/run` cancels the run ([#16], [#19]).
+3. How the command-line tool authenticates. This needs its own ADR.
+
+### Undecided Issues
+
+Every issue below is open. Its proposal is described in the sections above, and is not decided yet.
+
+| Issue | Open points                                                                                                                                                                                                                                                                                                                                                        | Section                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                                                        | [Sandbox](#sandbox)                                               |
+| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                                                 | [Git Flow](#git-flow)                                             |
+| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                                                 | [Decision Providers](#decision-providers)                         |
+| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                                                       | [Hard Gates](#hard-gates)                                         |
+| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                                                   | [Final Diff Gate](#final-diff-gate)                               |
+| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                                             | [Forbidden Paths](#forbidden-paths)                               |
+| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                                                        | [Command Allowlist](#command-allowlist)                           |
+| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                                                       | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
+| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                                          | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
+| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored. The stuck-run threshold. Whether removing `autourgos/run` cancels the run ([ADR-0003]).                                                                                                                           | [Operations](#10-operations)                                      |
+| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                                                   | [Audit Trail](#audit-trail-and-retention)                         |
+| [#18] | Threshold values. What the uncertain band does at each gate. The pass mark of the plan gate. The content of each rubric.                                                                                                                                                                                                                                           | [Decision Gates](#decision-gates)                                 |
+| [#19] | Phase names and transitions. Whether the plan bound counts attempts in total or returns to the Architect. The number of remediation rounds. The path after a pull request review rejection. The clarification deadline. The outcome set of each gate. How a resume comment finds its run: the `run_id` digests the label's delivery id, and a comment has its own. | [Run Lifecycle](#6-run-lifecycle)                                 |
+| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                                                  | [`run_id`](#run_id)                                               |
+| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                                                   | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
+| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                                           | [Agent Context](#agent-context)                                   |
+| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `autourgos-decider` and `autourgos-sandbox-client`.                                                                                                                                                        | [Local Mode](#local-mode)                                         |
+| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                                                      | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
+
+## References
+
+- Autourgos: issues [#3] to [#24] and the tracking issue [#25]; [ADR-0001], [ADR-0002], [ADR-0003]
+- Cloudflare:
+  - [Queues: batching and retries], [Queues: dead letter queues]
+  - [Cron Triggers]
+  - [R2 bucket locks]
+  - [Workers OpenTelemetry export]
+- `workers-rs` v0.9.0: [release](https://github.com/cloudflare/workers-rs/releases/tag/v0.9.0),
+  [workers-rs `worker-macros`], [workers-rs `queue.rs`], [workers-rs `container.rs`]
+- GitHub:
+  - [GitHub: installation tokens], [GitHub: create a pull request]
+  - [GitHub: blobs], [GitHub: trees], [GitHub: commits], [GitHub: references]
+  - [GitHub: secrets in Actions], [GitHub: pull_request event], [GitHub: about workflows]
+  - [GitHub: code owners], [GitHub: required reviews]
+- Git, Cargo and rustup: [gitattributes], [Cargo configuration], [Cargo build scripts], [Cargo manifest: build],
+  [rustup overrides]
+- Rust standard library, at commit `701bd4f`: [Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]
+- Decision Model candidates, checked on 2026-12-02: [Jev on AI/ML API], [OpenAI API: decisions]
+
+[ADR-0001]: adr/0001-orchestrator-durable-object.md
+[ADR-0002]: adr/0002-agent-loop-in-control-plane.md
+[ADR-0003]: adr/0003-authorize-triggers-at-ingress.md
+[#3]: https://github.com/mechanema/autourgos/issues/3
+[#4]: https://github.com/mechanema/autourgos/issues/4
+[#5]: https://github.com/mechanema/autourgos/issues/5
+[#6]: https://github.com/mechanema/autourgos/issues/6
+[#7]: https://github.com/mechanema/autourgos/issues/7
+[#8]: https://github.com/mechanema/autourgos/issues/8
+[#9]: https://github.com/mechanema/autourgos/issues/9
+[#10]: https://github.com/mechanema/autourgos/issues/10
+[#11]: https://github.com/mechanema/autourgos/issues/11
+[#12]: https://github.com/mechanema/autourgos/issues/12
+[#13]: https://github.com/mechanema/autourgos/issues/13
+[#14]: https://github.com/mechanema/autourgos/issues/14
+[#15]: https://github.com/mechanema/autourgos/issues/15
+[#16]: https://github.com/mechanema/autourgos/issues/16
+[#17]: https://github.com/mechanema/autourgos/issues/17
+[#18]: https://github.com/mechanema/autourgos/issues/18
+[#19]: https://github.com/mechanema/autourgos/issues/19
+[#20]: https://github.com/mechanema/autourgos/issues/20
+[#21]: https://github.com/mechanema/autourgos/issues/21
+[#22]: https://github.com/mechanema/autourgos/issues/22
+[#23]: https://github.com/mechanema/autourgos/issues/23
+[#24]: https://github.com/mechanema/autourgos/issues/24
+[#25]: https://github.com/mechanema/autourgos/issues/25
+[Queues: batching and retries]: https://developers.cloudflare.com/queues/configuration/batching-retries/
+[Queues: dead letter queues]: https://developers.cloudflare.com/queues/configuration/dead-letter-queues/
+[Cron Triggers]: https://developers.cloudflare.com/workers/configuration/cron-triggers/
+[R2 bucket locks]: https://developers.cloudflare.com/r2/buckets/bucket-locks/
+[Workers OpenTelemetry export]: https://developers.cloudflare.com/observability/export/opentelemetry/
+[workers-rs `worker-macros`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker-macros/src/lib.rs
+[workers-rs `queue.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/queue.rs
+[workers-rs `container.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/container.rs
+[GitHub: installation tokens]: https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
+[GitHub: create a pull request]: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+[GitHub: blobs]: https://docs.github.com/en/rest/git/blobs
+[GitHub: trees]: https://docs.github.com/en/rest/git/trees
+[GitHub: commits]: https://docs.github.com/en/rest/git/commits
+[GitHub: references]: https://docs.github.com/en/rest/git/refs
+[GitHub: secrets in Actions]: https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions
+[GitHub: pull_request event]: https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request
+[GitHub: about workflows]: https://docs.github.com/en/actions/writing-workflows/about-workflows
+[GitHub: code owners]: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+[GitHub: required reviews]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/approving-a-pull-request-with-required-reviews
+[gitattributes]: https://git-scm.com/docs/gitattributes
+[Cargo configuration]: https://doc.rust-lang.org/cargo/reference/config.html
+[Cargo build scripts]: https://doc.rust-lang.org/cargo/reference/build-scripts.html
+[Cargo manifest: build]: https://doc.rust-lang.org/cargo/reference/manifest.html#the-build-field
+[rustup overrides]: https://rust-lang.github.io/rustup/overrides.html
+[Rust std `time/mod.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/mod.rs
+[Rust std `time/unsupported.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/unsupported.rs
+[Jev on AI/ML API]: https://docs.aimlapi.com/api-references/decision-models/typesafe/jev
+[OpenAI API: decisions]: https://developers.openai.com/api/reference/resources/decisions
+[roadmap]: https://github.com/mechanema/autourgos/blob/main/docs/roadmap.md

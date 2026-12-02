@@ -71,7 +71,7 @@ machine (#19).
 2. **Comment command with allow-lists.** A comment such as `/autourgos run`, or a mention of the bot, starts the run.
    The ingress authorizes the comment author with the strands-factory chain: static allow-list, people directory,
    organization membership.
-3. **Label trigger, sender checked at ingress.** A label (`autourgos:run`) starts the run. The ingress verifies the
+3. **Label trigger, sender checked at ingress.** A label (`autourgos/run`) starts the run. The ingress verifies the
    signature, then authorizes the sender of the label event: static allow-list, then the repository role read from the
    GitHub API. A comment from the requester or a maintainer resumes a paused run. The ingress is its own Worker, and
    only it holds the lists.
@@ -157,7 +157,7 @@ The ingress Worker handles each GitHub delivery in this order. An error at any s
    `401` to a missing or wrong signature, before any JSON parsing. Ignore the SHA-1 header.
 2. Check the kill switch (#16).
 3. Keep only the events Autourgos uses, from `X-GitHub-Event` and `action`: `issues` with `labeled` and the label
-   `autourgos:run`, and `issue_comment` with `created`. Answer `2XX` and drop every other event.
+   `autourgos/run`, and `issue_comment` with `created`. Answer `2XX` and drop every other event.
 4. Check that the repository is in `managed_repositories` (#14).
 5. Deny when the sender is the factory's own GitHub App or bot account. The factory's GitHub client can apply labels and
    post comments, so an injected agent must never be able to start or resume a run.
@@ -219,7 +219,7 @@ denial costs no GitHub write and tells a stranger nothing.
    from the factory's App (#15).
 6. **Organization membership** is not a rule. The static allow-list and the repository role are enough.
 7. **Denied senders** get no reaction and no comment.
-8. **Issue templates** must not apply `autourgos:run`, even though the sender check covers them.
+8. **Issue templates** must not apply `autourgos/run`, even though the sender check covers them.
 
 ### Follow-ups
 
@@ -228,9 +228,11 @@ These questions had no proposed default, or need a fact checked before implement
 1. **Role values:** confirm the `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators
    on a repository owned by a personal account. If they are not stable, read the `user.permissions` flags instead, with
    a missing flag counted as false.
-2. **Label removal:** whether removing `autourgos:run` cancels the run belongs to the run state machine (#19) and the
+2. **Label removal:** whether removing `autourgos/run` cancels the run belongs to the run state machine (#19) and the
    kill switch (#16).
 3. **Command surface:** how the CLI authenticates needs its own ADR.
+
+Amended on 2026-12-02: the trigger label is `autourgos/run`, and every factory label follows `autourgos/<name>`.
 
 ## Consequences
 
