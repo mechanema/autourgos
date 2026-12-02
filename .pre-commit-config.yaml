@@ -1,0 +1,160 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+# prek-only: `repo: builtin`, `priority` and `minimum_prek_version` are not supported by pre-commit.
+minimum_prek_version: "0.5.6"
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+# Priority: each hook that modifies files runs alone, in ascending order (0-10), then the read-only checks run in
+# parallel (20).
+repos:
+# Core
+- repo: builtin
+  hooks:
+  - id: trailing-whitespace
+    name: "📁 filesystem /📝 files - check whitespace"
+    priority: 0
+  - id: end-of-file-fixer
+    name: "📁 filesystem /📝 files - check end of file"
+    priority: 1
+  - id: mixed-line-ending
+    name: "📁 filesystem /📝 files - check line endings"
+    priority: 2
+  - id: check-added-large-files
+    name: "📁 filesystem /📝 files - check large files"
+    priority: 20
+  - id: check-case-conflict
+    name: "📁 filesystem /📝 files - check case conflicts"
+    priority: 20
+  - id: check-merge-conflict
+    name: "📁 filesystem /📝 files - check merge conflicts"
+    priority: 20
+  - id: check-executables-have-shebangs
+    name: "📁 filesystem /⚙️ exec · Verify shebang presence"
+    priority: 20
+  - id: check-shebang-scripts-are-executable
+    name: "📁 filesystem /⚙️ exec · Verify script permissions"
+    priority: 20
+  - id: check-yaml
+    name: "✅ yaml / Validate YAML syntax"
+    priority: 20
+  - id: check-toml
+    name: "✅ toml / Validate TOML syntax"
+    priority: 20
+  - id: check-json
+    name: "✅ json / Validate JSON syntax"
+    priority: 20
+  - id: detect-private-key
+    name: "🔒 security / Detect private keys"
+    priority: 20
+  - id: check-commit-trailers
+    name: "✅ git / DCO sign-off"
+    args: [--require, Signed-off-by]
+    stages: [commit-msg]
+    priority: 20
+- repo: local
+  hooks:
+  - id: hawkeye
+    name: "✅ Hawkeye / License header"
+    entry: hawkeye format
+    language: system
+    pass_filenames: false
+    priority: 5
+  # Rust: the same commands as `make fmt` and `make lint`. The Prek workflow skips them: rust.yml runs them.
+  - id: cargo-fmt
+    name: "📝 rust / Rust formatting (cargo fmt)"
+    entry: cargo fmt --all
+    language: system
+    types: [rust]
+    pass_filenames: false
+    priority: 6
+  - id: cargo-clippy
+    name: "✅ rust / Clippy lints (cargo clippy)"
+    entry: cargo clippy --all-targets --all-features -- -D warnings
+    language: system
+    files: (\.rs|^Cargo\.(toml|lock))$
+    pass_filenames: false
+    priority: 20
+  # Git exports GIT_INDEX_FILE to hooks: when cargo audit updates ~/.cargo/advisory-db, its checkout would
+  # write the advisory database's index into this repository's index. Unset the hook environment first.
+  - id: cargo-audit
+    name: "🔒 rust / Audit dependencies (cargo audit)"
+    entry: env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE cargo audit
+    language: system
+    files: ^Cargo\.lock$
+    pass_filenames: false
+    priority: 20
+# Format and lint
+- repo: https://github.com/ComPWA/taplo-pre-commit
+  rev: ade0f95ddcf661c697d4670d2cfcbe95d0048a0a # frozen: v0.9.3
+  hooks:
+  - id: taplo-format
+    name: "📝 Taplo / TOML formatting"
+    priority: 3
+  - id: taplo-lint
+    name: "✅ Taplo / TOML linting"
+    # Drop the default --default-schema-catalogs: taplo fails to parse the current SchemaStore catalog.
+    args: []
+    priority: 20
+- repo: https://github.com/owenlamont/ryl-pre-commit
+  rev: 912c178098b5f856c8e81ec2a5b6e3fdcf240a27 # frozen: v0.30.0
+  hooks:
+  - id: ryl-format
+    name: "📝 ryl / YAML formatting"
+    priority: 4
+  - id: ryl-check
+    name: "✅ ryl / YAML linting"
+    priority: 20
+- repo: https://github.com/rvben/rumdl-pre-commit
+  rev: bbae6c7d03f733058116f922c835a7fd500ce30a # frozen: v0.3.10
+  hooks:
+  - id: rumdl-fmt
+    name: "📝 rumdl / Markdown formatting"
+    priority: 8
+  - id: rumdl-check
+    name: "✅ rumdl / Markdown linting"
+    priority: 20
+# shuck check --fix applies only lint fixes: the second entry formats.
+- repo: https://github.com/ewhauser/shuck
+  rev: a38852e92aff3e3d1a64ae8358602f4c675576bd # frozen: v0.2.12
+  hooks:
+  - id: shuck
+    name: "✅ shuck / Shell linting"
+    args: [--fix]
+    priority: 9
+  - id: shuck
+    alias: shuck-format
+    name: "📝 shuck / Shell formatting"
+    entry: shuck format
+    types_or: [shell]
+    priority: 10
+# Lint
+- repo: https://github.com/compilerla/conventional-pre-commit
+  rev: 91ab4bf57e58b32adf1a122681f6ebe164d081c8 # frozen: v4.4.0
+  hooks:
+  - id: conventional-pre-commit
+    name: "✅ git / Conventional commits"
+    stages: [commit-msg]
+    args: [] # optional: list of Conventional Commits types to allow e.g. [feat, fix, ci, chore, test]
+    priority: 20
+# CI/CD
+- repo: https://github.com/python-jsonschema/check-jsonschema
+  rev: a76b92851fc9eede9f9bc4073eb55202f34eb0df # frozen: 0.39.0
+  hooks:
+  - id: check-renovate
+    name: "✅ renovate / Validate Renovate configuration"
+    additional_dependencies: ["json5"]
+    priority: 20
+  - id: check-github-actions
+    name: "✅ github-actions / Validate Github Actions configuration"
+    priority: 20
+  - id: check-github-workflows
+    name: "✅ github-actions / Validate Github Actions workflow"
+    priority: 20
+# Security
+- repo: https://github.com/gitleaks/gitleaks
+  rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+  hooks:
+  - id: gitleaks
+    name: "🔒 security / Detect hardcoded secrets"
+    priority: 20

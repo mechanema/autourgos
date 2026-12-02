@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "autourgos"
+# Bumped by release-please (release-type rust): keep it equal to .release-please-manifest.json.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "TODO: project description"
+authors = ["Nicolas Lamirault <nicolas.lamirault@gmail.com>"]
+license = "Apache-2.0"
+repository = "https://github.com/mechanema/autourgos"
+readme = "README.md"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+
+[profile.release]
+codegen-units = 1 # Better optimization, slower build
+lto = true        # Link-time optimization
+opt-level = 3     # Maximum optimization
+strip = true      # Strip debug symbols

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+[header]
+path = "hack/header.txt"
+
+[files]
+includes = ["*.rs", "*.sh", "*.toml", "*.yaml", "*.yml", "Makefile"]
+
+excludes = ["*.json", ".git/*", "hack/header.txt", "node_modules/*", "target/*", "vendor/*"]

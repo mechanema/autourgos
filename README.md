@@ -1,0 +1,32 @@
+# Autourgos
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/mechanema/autourgos/blob/main/LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mechanema/autourgos/badge)](https://scorecard.dev/viewer/?uri=github.com/mechanema/autourgos)
+
+TODO: project description
+
+## Features
+
+TODO
+
+## Development
+
+Autourgos is a Rust binary. It needs a stable Rust toolchain (1.85 or later, for the 2024 edition) and
+[prek](https://prek.j178.dev/) for the Git hooks.
+
+```bash
+prek install --prepare-hooks  # install the pre-commit and commit-msg Git hooks
+make build                    # build the binary
+make test                     # run the tests
+make lint                     # check formatting and run clippy
+make run                      # run the binary (pass arguments with ARGS="...")
+```
+
+## Contributing
+
+Contributions are welcome! Please feel free to submit a Pull Request.
+See [CONTRIBUTING](CONTRIBUTING.md)
+
+## License
+
+See [LICENSE](LICENSE)

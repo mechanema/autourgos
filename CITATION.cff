@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+title: autourgos
+message: >-
+  If you use this software, please cite it using the
+  metadata from this file.
+type: software
+authors:
+  - given-names: Nicolas
+    family-names: Lamirault
+    email: nicolas.lamirault@gmail.com
+abstract: >-
+  TODO: project description
+keywords:
+  - rust
+license: Apache-2.0
+repository-code: https://github.com/mechanema/autourgos
+url: https://github.com/mechanema/autourgos
