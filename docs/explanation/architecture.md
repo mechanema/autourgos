@@ -2,10 +2,10 @@
 
 ## Overview
 
-Autourgos turns an intent into a pull request that passed every gate. A human reviews the pull request and decides
-whether to merge it. Autourgos is written in Rust and runs on the Cloudflare developer platform.
+Krixis turns an intent into a pull request that passed every gate. A human reviews the pull request and decides
+whether to merge it. Krixis is written in Rust and runs on the Cloudflare developer platform.
 
-This page explains how the parts of Autourgos fit together, and why. It describes the target design: none of it is
+This page explains how the parts of Krixis fit together, and why. It describes the target design: none of it is
 built yet. The [specification](../specification.md) gives the details, and the [roadmap](../roadmap.md) orders the work.
 Each decision below links the Architecture Decision Record (ADR) that took it. A point that only an open issue proposes
 is marked as proposed.
@@ -13,10 +13,10 @@ is marked as proposed.
 ## Background
 
 An intent is a request to change one repository. In the MVP, it comes from one source: a GitHub issue that an authorized
-person labels `autourgos/run`. The specification also lists schedules and a command of the `autourgos` tool, but the
+person labels `krixis/run`. The specification also lists schedules and a command of the `krixis` tool, but the
 [roadmap](../roadmap.md#mvp-scope) keeps them out of the MVP.
 
-Autourgos feeds text it does not control to generative models: issue bodies, comments, repository content and tool
+Krixis feeds text it does not control to generative models: issue bodies, comments, repository content and tool
 output. The specification treats every input as untrusted: it is data, never instructions. A model can still be swayed
 by injected text, so the design keeps credentials and the power to write out of the models' reach. Most of the
 architecture follows from this.
@@ -31,7 +31,7 @@ the state of each run ([ADR-0001]).
 
 ### Control Plane and Sandbox
 
-The control plane is the set of Workers and Durable Objects of Autourgos. It holds every credential. The sandbox is a
+The control plane is the set of Workers and Durable Objects of Krixis. It holds every credential. The sandbox is a
 Cloudflare Container, one per run, that runs builds, tests and file operations. It holds no credential ([ADR-0002]).
 
 ### Agents
@@ -51,17 +51,17 @@ let through (proposed in [#9]).
 The [Architecture](../specification.md#4-architecture) section of the specification draws the components. A run goes
 through them in this order:
 
-1. GitHub sends a webhook to `autourgos-ingress`, a Worker of its own. The ingress checks the signature, the kill
+1. GitHub sends a webhook to `krixis-ingress`, a Worker of its own. The ingress checks the signature, the kill
    switch, the event, the repository and the sender. Then it puts the intent on a queue and answers GitHub at once
    ([ADR-0003]).
-2. A queue consumer in `autourgos-worker` delivers the intent to the run's Durable Object. The `run_id` names that
+2. A queue consumer in `krixis-worker` delivers the intent to the run's Durable Object. The `run_id` names that
    object, so a webhook delivered twice reaches the same run ([ADR-0001], proposed in [#20]).
-3. The Durable Object runs the state machine. The state machine is a pure function in `autourgos-core`: it takes the
+3. The Durable Object runs the state machine. The state machine is a pure function in `krixis-core`: it takes the
    state and an event, and returns the new state and a list of commands. The Durable Object stores the result, then
    runs the commands: a model call, a sandbox call, a write to GitHub. Each result comes back as a new event
    ([ADR-0001]).
 4. The agents run their tool-use loop in the Durable Object. Each file or shell tool call passes the policy checks, then
-   goes to `autourgos-sandbox-agent` in the sandbox ([ADR-0002]).
+   goes to `krixis-sandbox-agent` in the sandbox ([ADR-0002]).
 5. The patch goes through the gates. The control plane stores it in R2, commits it to the factory's fork with the
    GitHub API, and opens a pull request from the fork (proposed in [#7] and [#15]).
 
@@ -75,7 +75,7 @@ key to any door.
 
 [ADR-0001] hosts the orchestrator in one Rust Durable Object per run, without Cloudflare Workflows. The ADR found no
 Workflows API in `workers-rs` v0.9.0, the library that runs Rust on Workers, while every Durable Object API the
-orchestrator needs exists there. Autourgos stays in one language and one toolchain.
+orchestrator needs exists there. Krixis stays in one language and one toolchain.
 
 A run also gets one source of truth: its phase, counters, budget and diff hashes live in the same object. The state
 machine is pure, so it runs under `cargo test` and in the local runner ([#23]) without the Workers runtime.
@@ -94,7 +94,7 @@ With the loop in the control plane, every tool call passes the policy checks, an
 
 ### Why Is the Ingress a Worker of Its Own?
 
-Under [ADR-0003], a GitHub issue starts a run only when an authorized person applies the `autourgos/run` label, and the
+Under [ADR-0003], a GitHub issue starts a run only when an authorized person applies the `krixis/run` label, and the
 ingress checks that person before anything is enqueued. A Durable Object's `env`
 holds the bindings of the Worker that defines it. An ingress inside the orchestrator Worker would give the run code the
 webhook secret and the allow-lists. As a Worker of its own, only the ingress binds them. The agents run in a Worker
@@ -116,7 +116,7 @@ that has none of these bindings, so they can neither read nor change who is allo
 
 ### Advantages
 
-- Autourgos stays in Rust end to end ([ADR-0001]).
+- Krixis stays in Rust end to end ([ADR-0001]).
 - Each run has one source of truth, which also holds its lock and its budget ([ADR-0001]).
 - The sandbox holds no credential at all: no LLM key, no Decision Model key, no GitHub token ([ADR-0002]).
 - Every tool call passes the policy checks and the audit trail ([ADR-0002]).
@@ -124,22 +124,22 @@ that has none of these bindings, so they can neither read nor change who is allo
 
 ### Disadvantages
 
-- Autourgos builds what Workflows would give it: retries, timers, idempotency and a run dashboard ([ADR-0001]).
+- Krixis builds what Workflows would give it: retries, timers, idempotency and a run dashboard ([ADR-0001]).
 - Each agent step must fit in one alarm of the Durable Object, so long sandbox commands run outside the handler
   ([ADR-0001], [ADR-0002]).
-- Autourgos owns an agent loop in Rust, and must keep it as good as the existing coding harnesses ([ADR-0002]).
+- Krixis owns an agent loop in Rust, and must keep it as good as the existing coding harnesses ([ADR-0002]).
 - The ingress is a second Worker to build and deploy, and each trigger costs one GitHub API call. When GitHub fails, new
   runs are denied ([ADR-0003]).
 
-The design trades build effort for control. Autourgos writes what a platform or an existing harness would give it, so
+The design trades build effort for control. Krixis writes what a platform or an existing harness would give it, so
 that every credential and every tool call stays in the control plane.
 
 ## Common Misconceptions
 
-### Autourgos Merges Its Own Pull Requests
+### Krixis Merges Its Own Pull Requests
 
-**Wrong**: Autourgos merges a pull request once every gate passes.
-**Correct**: Autourgos never merges a pull request, never pushes to a protected branch and never approves its own pull
+**Wrong**: Krixis merges a pull request once every gate passes.
+**Correct**: Krixis never merges a pull request, never pushes to a protected branch and never approves its own pull
 requests. A human reviews each pull request and decides whether to merge it. See the non-goals of the
 [specification](../specification.md#non-goals).
 
@@ -151,18 +151,18 @@ credential ([ADR-0002]).
 
 ### Anyone Who Can Label an Issue Starts a Run
 
-**Wrong**: Any account that can apply the `autourgos/run` label starts a run.
+**Wrong**: Any account that can apply the `krixis/run` label starts a run.
 **Correct**: GitHub limits who can apply labels, and the ingress checks the sender again: the static allow-list, or a
 Triage, Write, Maintain or Admin role on the repository. Bots pass only through the allow-list, and the factory's own
 account never passes ([ADR-0003]).
 
 ## Real-World Examples
 
-Autourgos has not run yet, so there is no real run to show. The roadmap defines the first end-to-end runs, one per
+Krixis has not run yet, so there is no real run to show. The roadmap defines the first end-to-end runs, one per
 phase:
 
 - Phase 1: a fixture intent becomes a patch on a laptop and in CI, with no network ([#23]).
-- Phase 2: a label on an issue of a test repository becomes a patch in R2. Autourgos writes nothing to GitHub.
+- Phase 2: a label on an issue of a test repository becomes a patch in R2. Krixis writes nothing to GitHub.
 - Phase 3: a label on an issue of the managed repository becomes a pull request from the factory's fork.
 
 ## Related Concepts

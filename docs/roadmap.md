@@ -1,13 +1,13 @@
 # Roadmap
 
-This roadmap orders the work that turns Autourgos into a working factory. Autourgos is an agentic software factory in
+This roadmap orders the work that turns Krixis into a working factory. Krixis is an agentic software factory in
 Rust on the Cloudflare developer platform, inspired by [strands-factory]. The specification is bootstrapped in [#3], and
 the review that produced the issues below is tracked in [#25].
 
 The roadmap has four phases. Each phase ends with something that runs end to end:
 
 1. **Walking skeleton.** A fixture intent becomes a patch on a laptop and in CI, with no network.
-2. **On Cloudflare, behind the ingress.** A label on an issue becomes a patch in R2. Autourgos writes nothing to GitHub.
+2. **On Cloudflare, behind the ingress.** A label on an issue becomes a patch in R2. Krixis writes nothing to GitHub.
 3. **Security and the first pull request.** A label on an issue becomes a pull request from the factory's fork.
 4. **Evaluation harness.** A fixed set of reference issues measures the factory.
 
@@ -19,8 +19,8 @@ its blockers or in a later one. The [dependency table](#dependency-table) lists 
 - [ADR-0001]: the orchestrator is written in Rust and runs in one Durable Object per run ([#4]).
 - [ADR-0002]: the agent loop of the Architect, the Coder and the Critic runs in that Durable Object. The sandbox runs
   tools and holds no credential ([#5]).
-- [ADR-0003]: a run starts when an authorized person applies the `autourgos/run` label. A separate Worker,
-  `autourgos-ingress`, checks the sender before anything is enqueued ([#13]).
+- [ADR-0003]: a run starts when an authorized person applies the `krixis/run` label. A separate Worker,
+  `krixis-ingress`, checks the sender before anything is enqueued ([#13]).
 
 All three are accepted.
 
@@ -30,7 +30,7 @@ The MVP is the smallest factory that opens a verified pull request a human can m
 
 **In the MVP:**
 
-- **One trigger.** The `autourgos/run` label on an issue, with the sender checked at ingress. A comment from the
+- **One trigger.** The `krixis/run` label on an issue, with the sender checked at ingress. A comment from the
   requester or a maintainer resumes a paused run ([ADR-0003], [#13]).
 - **One repository.** `managed_repositories` holds one entry. Every GitHub write is checked against it ([#14]).
 - **Rust only.** The target repository is a Rust project. Its hard gates run cargo commands, read from the repository's
@@ -56,7 +56,7 @@ The MVP ends with phase 4. Nothing widens its scope before phase 4 reports its f
 
 | Phase                                                         | Ends with                                                                        | Issues                                                     |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| [1. Walking skeleton](#phase-1-walking-skeleton)              | `autourgos run --local` turns a fixture intent into a patch, offline, in CI      | [#19], [#18], [#8], [#9], [#10], [#11], [#12], [#6], [#23] |
+| [1. Walking skeleton](#phase-1-walking-skeleton)              | `krixis run --local` turns a fixture intent into a patch, offline, in CI         | [#19], [#18], [#8], [#9], [#10], [#11], [#12], [#6], [#23] |
 | [2. On Cloudflare](#phase-2-on-cloudflare-behind-the-ingress) | A label on an issue of a test repository produces a patch in R2                  | [#13], [#20], [#21], [#22]                                 |
 | [3. Security](#phase-3-security-and-the-first-pull-request)   | A label on an issue of the managed repository opens a pull request from the fork | [#15], [#7], [#14], [#16], [#17]                           |
 | [4. Evaluation](#phase-4-evaluation-harness)                  | One command replays the reference set and reports the metrics                    | No issue yet                                               |
@@ -70,16 +70,16 @@ the state machine pure so that the local runner can reuse it.
 **Work, in order:**
 
 1. Close the gaps in the run state machine ([#19]), then define the gate decision rules ([#18]).
-2. Build `autourgos-decider` around its trait, with the mock decider and the fallback decider ([#8]).
-3. Build the deterministic gates in `autourgos-policy`: scope and secrets ([#9]), the final diff ([#10]), the built-in
+2. Build `krixis-decider` around its trait, with the mock decider and the fallback decider ([#8]).
+3. Build the deterministic gates in `krixis-policy`: scope and secrets ([#9]), the final diff ([#10]), the built-in
    forbidden paths ([#11]) and the argv allowlist ([#12]).
-4. Build `autourgos-sandbox-agent` and `autourgos-sandbox-client` ([#6]).
+4. Build `krixis-sandbox-agent` and `krixis-sandbox-client` ([#6]).
 5. Write the agent loop of [ADR-0002], fed by recorded LLM responses. No issue tracks it yet.
-6. Wire the local runner: `autourgos run --local <intent.json>` ([#23]).
+6. Wire the local runner: `krixis run --local <intent.json>` ([#23]).
 
 **Done when:**
 
-- `autourgos run --local` takes a fixture intent from triage to patch and writes the artifacts to a local directory
+- `krixis run --local` takes a fixture intent from triage to patch and writes the artifacts to a local directory
   ([#23]).
 - CI runs this pipeline without network access ([#23]). The fixture repository therefore needs no crate from the network:
   it has no dependencies, or vendors them.
@@ -101,12 +101,12 @@ phase. Two of them reach past a local skeleton:
 
 ### Phase 2: On Cloudflare, Behind the Ingress
 
-The same pipeline runs on Cloudflare and starts from a real trigger. It stops at the patch: Autourgos writes nothing to
+The same pipeline runs on Cloudflare and starts from a real trigger. It stops at the patch: Krixis writes nothing to
 GitHub until phase 3.
 
 **Work, in order:**
 
-1. Build `autourgos-ingress` ([#13], [ADR-0003]): signature check, event filter, sender check, then enqueue.
+1. Build `krixis-ingress` ([#13], [ADR-0003]): signature check, event filter, sender check, then enqueue.
 2. Put a Queue between the ingress and the orchestrator, with a deterministic `run_id` and a dead-letter queue ([#20]).
 3. Deploy the run's Durable Object ([ADR-0001]) with the agent loop calling a real LLM ([ADR-0002]), and the sandbox in
    a Container ([#6]). No issue tracks the deployment yet.
@@ -114,7 +114,7 @@ GitHub until phase 3.
 
 **Done when:**
 
-- An authorized person applies `autourgos/run` to an issue of a test repository. The run ends with its patch and
+- An authorized person applies `krixis/run` to an issue of a test repository. The run ends with its patch and
   decision records in R2, and a row in the D1 run index.
 - A label from a sender who is not authorized enqueues nothing ([#13]).
 - A redelivered webhook reaches the same run and starts nothing new ([#20]).
@@ -149,7 +149,7 @@ The factory acts on one real repository, as an outside contributor, under the op
 
 **Done when:**
 
-- An authorized person applies `autourgos/run` to an issue of the managed repository. The factory opens a pull request
+- An authorized person applies `krixis/run` to an issue of the managed repository. The factory opens a pull request
   from its fork, and the pull request cannot merge without a human approval ([#15]).
 - A run that needs a clarification posts its question, and a comment from the requester resumes it ([#13]).
 - A write to a repository outside `managed_repositories` is refused, and the audit job reports any write missing from
@@ -199,7 +199,7 @@ The reference runs stop at the patch, so they can start once phase 2 runs. The m
 phase 3.
 
 strands-factory emits operational metrics from its harness: invocations, completions, failures, duration, tokens and
-tool errors ([strands-factory metrics]). Autourgos needs those too, and adds the outcome metrics above.
+tool errors ([strands-factory metrics]). Krixis needs those too, and adds the outcome metrics above.
 
 ## Hard Gates per Repository
 
@@ -223,7 +223,7 @@ Blockers come from the GitHub issue dependencies, checked on 2026-12-02. [#4] is
 | ----- | ------------------------------------------ | ------------------------------------- | ----- |
 | [#19] | Run state machine                          | [#4], [#5]                            | 1     |
 | [#18] | Gate decision rules                        | [#19]                                 | 1     |
-| [#8]  | `autourgos-decider`                        | None                                  | 1     |
+| [#8]  | `krixis-decider`                           | None                                  | 1     |
 | [#9]  | Scope and secrets as deterministic gates   | None                                  | 1     |
 | [#10] | Final diff gate                            | None                                  | 1     |
 | [#11] | Built-in forbidden paths                   | None                                  | 1     |
@@ -257,7 +257,7 @@ Blockers come from the GitHub issue dependencies, checked on 2026-12-02. [#4] is
   the skeleton.
 - **Role names on GitHub.** The ingress reads the sender's role, and [ADR-0003] leaves the exact role names to confirm.
   Until they are confirmed, phase 2 can rely on the static allow-list.
-- **Removing the label.** Whether removing `autourgos/run` cancels a run is left open by [ADR-0003], [#16] and [#19].
+- **Removing the label.** Whether removing `krixis/run` cancels a run is left open by [ADR-0003], [#16] and [#19].
 - **Gate configuration.** Its file name, its format, and whether it joins the built-in forbidden paths ([#11]) are open.
 - **Reference set.** Where it lives (in this repository or in a fixture repository) and who labels the expected
   verdicts are open.

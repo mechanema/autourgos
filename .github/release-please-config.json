@@ -1,10 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "last-release-sha": "8190efe2d80a6dab35859639df85d2294762f175",
   "packages": {
     ".": {
       "changelog-path": "CHANGELOG.md",
       "release-type": "simple",
-      "component": "autourgos",
+      "component": "krixis",
       "extra-files": [
         {
           "type": "toml",
@@ -14,7 +15,7 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value.startsWith('autourgos'))].version"
+          "jsonpath": "$.package[?(@.name.value.startsWith('krixis'))].version"
         }
       ]
     }

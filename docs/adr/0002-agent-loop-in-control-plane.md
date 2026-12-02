@@ -12,7 +12,7 @@ spdx-license: Apache-2.0
 
 ## Context
 
-Autourgos runs three generative agents: the Architect, the Coder and the Critic. Each one runs a tool-use loop: it calls
+Krixis runs three generative agents: the Architect, the Coder and the Critic. Each one runs a tool-use loop: it calls
 an LLM, the LLM asks for tools, the tools run, and the results go back to the LLM. This ADR answers two questions from
 [#5]: where does that loop run, and which component holds the LLM API keys?
 
@@ -29,7 +29,7 @@ runs commands, such as builds and tests.
 Decisions already taken or proposed elsewhere frame the answer:
 
 - One Durable Object per run is the single source of truth for the run: phase, counters, budget ([#4]).
-- The Sandbox is a Cloudflare Container. A Rust server inside it, `autourgos-sandbox-agent`, runs commands and file
+- The Sandbox is a Cloudflare Container. A Rust server inside it, `krixis-sandbox-agent`, runs commands and file
   operations. The run's Durable Object reaches it through `get_tcp_port`. The container starts with
   `enable_internet(false)` ([#6]).
 - The Sandbox holds no git token. It returns a patch, and the control plane commits through the GitHub API ([#7], [#15]).
@@ -38,7 +38,7 @@ Decisions already taken or proposed elsewhere frame the answer:
 
 ### How strands-factory does it
 
-strands-factory, which inspires Autourgos, splits the work between an agent runtime and a sandbox runtime. Its
+strands-factory, which inspires Krixis, splits the work between an agent runtime and a sandbox runtime. Its
 architecture page says: "The agent decides; the sandbox executes. Model-generated commands never run where the agent's
 credentials are."
 
@@ -46,7 +46,7 @@ credentials are."
 - The agent's `shell`, `read`, `write` and `edit` tools call the sandbox runtime with `InvokeAgentRuntimeCommand`.
 - The sandbox holds a narrower git credential, and Bedrock access only while `sandbox_bedrock_grants` is on.
 
-Autourgos goes one step further than strands-factory on git: no git token in the Sandbox ([#7]).
+Krixis goes one step further than strands-factory on git: no git token in the Sandbox ([#7]).
 
 ### Platform facts, checked on 2026-12-02
 
@@ -100,12 +100,12 @@ writes, and any of them can read the credential. Section 7 of the draft already 
 ## Considered Options
 
 1. **Agent loop in the run's Durable Object.** The loop runs in the control plane, in the run's Durable Object ([#4]).
-   It calls the LLM itself. Its file and shell tools are calls to `autourgos-sandbox-agent` in the Sandbox. This is the
+   It calls the LLM itself. Its file and shell tools are calls to `krixis-sandbox-agent` in the Sandbox. This is the
    strands-factory model.
 2. **Harness in the Sandbox behind an LLM proxy.** An existing coding harness runs inside the Sandbox. Its LLM calls go
    to a Worker that adds the real key and charges the run's Durable Object. The Sandbox reaches the Worker in one of two
    ways:
-    - with a short-lived token that Autourgos mints for the run, scoped to the run and capped by its budget;
+    - with a short-lived token that Krixis mints for the run, scoped to the run and capped by its budget;
     - through an outbound intercept registered by the run's Durable Object, with no token in the Sandbox at all.
 3. **Hybrid, as proposed in [#5].** Option 1 for the Architect and the Critic. Option 1 or option 2 for the Coder, and
    option 2 only behind the proxy.
@@ -130,7 +130,7 @@ writes, and any of them can read the credential. Section 7 of the draft already 
 
 **Cons:**
 
-- ❌ Autourgos writes and maintains its own loop in Rust: prompts, tool definitions, retries, context management
+- ❌ Krixis writes and maintains its own loop in Rust: prompts, tool definitions, retries, context management
   ([#22]). It does not reuse an existing coding harness.
 - ❌ Each step must fit in one invocation: 15 minutes of wall time for an alarm, 30 seconds of CPU by default. A long
   build or test run cannot be one blocking call. The sandbox agent ([#6]) must start a command and let the loop poll it.
@@ -157,7 +157,7 @@ writes, and any of them can read the credential. Section 7 of the draft already 
 - ❌ With `enable_internet(false)` ([#6]), the container can reach a proxy only through an outbound intercept. workers-rs
   v0.9.0 has no intercept API. We have not confirmed that a Rust Worker can export the extra `WorkerEntrypoint` that an
   intercept needs. This may require a TypeScript part or a change in workers-rs.
-- ❌ The run token cannot be a Cloudflare token: AI Gateway tokens are account-scoped. Autourgos must mint and check its
+- ❌ The run token cannot be a Cloudflare token: AI Gateway tokens are account-scoped. Krixis must mint and check its
   own token, or rely on the intercept to tell which run a request comes from.
 - ❌ The proxy must report usage to the run's Durable Object. The budget is enforced in two places.
 - ❌ The harness must fit one of two intercept setups. Either it calls the provider's real hostname over HTTPS, and
@@ -200,7 +200,7 @@ How option 1 works:
   stored keys, and never reaches the Sandbox.
 - Each step (one model call and the tool calls it asks for) is checkpointed before the next one starts, and continues on
   an alarm.
-- Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `autourgos-sandbox-agent` through
+- Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `krixis-sandbox-agent` through
   `get_tcp_port`.
 - The run's Durable Object counts the usage of each model call and stops the run when the budget is spent.
 
@@ -224,7 +224,7 @@ reopen option 3, with these conditions:
    `wasm-bindgen` binding, a TypeScript part or a change in workers-rs are the candidates. None is checked yet.
 2. Which LLM provider, and whether the calls go through AI Gateway or straight to the provider.
 3. Where the loop reads the usage of each model call, and how usage converts to budget.
-4. How `autourgos-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
+4. How `krixis-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
 5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
 6. Which existing harness, if any, would justify option 3. It must either trust the Containers CA certificate or accept
    a custom base URL.
@@ -241,7 +241,7 @@ reopen option 3, with these conditions:
 
 ### Negative
 
-- ❌ Autourgos owns an agent loop in Rust, and must keep it as good as the existing coding harnesses.
+- ❌ Krixis owns an agent loop in Rust, and must keep it as good as the existing coding harnesses.
 - ❌ The loop is cut into steps that fit an alarm, and the sandbox agent needs asynchronous commands.
 - ❌ The run's Durable Object is billed for duration while it waits on model calls.
 

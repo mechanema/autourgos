@@ -6,14 +6,14 @@
 # A virtual manifest has no edition: set the resolver of edition 2024 explicitly.
 resolver = "3"
 members = [
-  "crates/autourgos",
-  "crates/autourgos-core",
-  "crates/autourgos-decider",
-  "crates/autourgos-ingress",
-  "crates/autourgos-policy",
-  "crates/autourgos-sandbox-agent",
-  "crates/autourgos-sandbox-client",
-  "crates/autourgos-worker",
+  "crates/krixis",
+  "crates/krixis-core",
+  "crates/krixis-decider",
+  "crates/krixis-ingress",
+  "crates/krixis-policy",
+  "crates/krixis-sandbox-agent",
+  "crates/krixis-sandbox-client",
+  "crates/krixis-worker",
 ]
 
 [workspace.package]

@@ -1,6 +1,6 @@
-# Autourgos Specification
+# Krixis Specification
 
-Autourgos is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. A
+Krixis is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. A
 human reviews every pull request and decides to merge it.
 
 Status: work in progress, last updated on 2026-12-02. The tracking issue is [#25].
@@ -37,20 +37,20 @@ Status: work in progress, last updated on 2026-12-02. The tracking issue is [#25
 
 Decided by [ADR-0001] and [ADR-0003]. Proposed in [#15] and [#24].
 
-### What Autourgos Does
+### What Krixis Does
 
-Autourgos takes an intent and returns a pull request that passed every gate. An intent comes from one of three sources:
+Krixis takes an intent and returns a pull request that passed every gate. An intent comes from one of three sources:
 
-- a GitHub issue that an authorized person labels `autourgos/run` ([ADR-0003]);
+- a GitHub issue that an authorized person labels `krixis/run` ([ADR-0003]);
 - a schedule that the operator defines in the Worker configuration ([ADR-0003]);
-- a command from the `autourgos` command-line tool. How the command authenticates is open ([ADR-0003]).
+- a command from the `krixis` command-line tool. How the command authenticates is open ([ADR-0003]).
 
 Each intent becomes a run. The run plans the change, writes it in a sandbox, checks it and opens a pull request. A human
 reviews the pull request and decides whether to merge it.
 
 ### Non-Goals
 
-Autourgos never:
+Krixis never:
 
 - merges a pull request;
 - pushes to a protected branch. It pushes to a fork that it owns, never to a managed repository ([#15]);
@@ -62,7 +62,7 @@ Autourgos never:
 
 [#24] proposes a narrow first version:
 
-- one trigger: the `autourgos/run` label on an issue;
+- one trigger: the `krixis/run` label on an issue;
 - one managed repository;
 - Rust projects only.
 
@@ -97,7 +97,7 @@ Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#9], [#17] and [#
 | Phase              | The named state of a run, such as planning or waiting for a human. [#19] fixes the names.                                                                  |
 | Event              | An input to the state machine: a webhook, the result of a command, or a timer that fired ([ADR-0001]).                                                     |
 | Command            | An action that the state machine asks for: a model call, a sandbox call, a GitHub write. The Durable Object runs it and feeds the result back as an event. |
-| Control plane      | The Workers and Durable Objects of Autourgos. They hold every credential.                                                                                  |
+| Control plane      | The Workers and Durable Objects of Krixis. They hold every credential.                                                                                     |
 | Sandbox            | The Cloudflare Container that runs builds, tests and file operations for one run. It holds no credential ([#6], [ADR-0002]).                               |
 | Agent              | A generative model in a tool-use loop. The Architect plans, the Coder writes code and the Critic reviews it ([ADR-0002]).                                  |
 | Hard gate          | A deterministic check with a pass or fail result, and no model: format, lint, tests, secret scan, final diff ([#9], [#10]).                                |
@@ -106,7 +106,7 @@ Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#9], [#17] and [#
 | Rubric             | A versioned list of questions for one decision gate: each question's kind, expected answer or minimum score, and whether it blocks ([#18], [#21]).         |
 | Decision record    | The stored result of a decision gate: rubric, provider, model, answers with their confidence, and verdict ([#8], [#17]).                                   |
 | Verdict            | The outcome of a gate. Each gate has its own set of outcomes ([#19]).                                                                                      |
-| Managed repository | A repository listed in `managed_repositories`. Autourgos writes to no other repository, except its own fork ([#14], [#15]).                                |
+| Managed repository | A repository listed in `managed_repositories`. Krixis writes to no other repository, except its own fork ([#14], [#15]).                                   |
 
 ## 4. Architecture
 
@@ -114,11 +114,11 @@ Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#6], [#8], [#20] 
 
 ```mermaid
 flowchart LR
-    gh["GitHub webhooks"] --> ingress["autourgos-ingress Worker"]
+    gh["GitHub webhooks"] --> ingress["krixis-ingress Worker"]
     ingress --> queue[("Intake queue")]
-    queue --> consumer["autourgos-worker: queue consumer"]
+    queue --> consumer["krixis-worker: queue consumer"]
     consumer --> run["Run Durable Object, one per run_id"]
-    run --> sandbox["Sandbox Container: autourgos-sandbox-agent"]
+    run --> sandbox["Sandbox Container: krixis-sandbox-agent"]
     run --> llm["LLM provider or AI Gateway"]
     run --> decider["Decision Model provider"]
     run --> api["GitHub API, one client"]
@@ -132,10 +132,10 @@ flowchart LR
 
 Decided by [ADR-0003]. Proposed in [#20].
 
-- `autourgos-ingress` is a Worker of its own. It checks the webhook signature, the kill switch, the event, the
+- `krixis-ingress` is a Worker of its own. It checks the webhook signature, the kill switch, the event, the
   repository and the sender, then enqueues the intent. [GitHub Integration](#9-github-integration) gives the order.
 - It answers GitHub at once. GitHub expects a `2XX` answer within 10 seconds ([ADR-0003]).
-- A Cloudflare Queue sits between the ingress and the orchestrator ([#20]). The queue consumer, in `autourgos-worker`,
+- A Cloudflare Queue sits between the ingress and the orchestrator ([#20]). The queue consumer, in `krixis-worker`,
   delivers each message to the run's Durable Object.
 - A queue consumer retries a failed message 3 times by default (`max_retries`), with an optional delay (`retry_delay`).
   After the last retry, the message goes to a dead-letter queue if one is configured, and is deleted otherwise. When one
@@ -151,7 +151,7 @@ Decided by [ADR-0003]. Proposed in [#20].
 Decided by [ADR-0001].
 
 - One Durable Object per `run_id` is the single source of truth for the run: phase, counters, budget and diff hashes.
-- The state machine is a pure function in `autourgos-core`: `(state, event) -> (state, commands)`. It does no I/O and
+- The state machine is a pure function in `krixis-core`: `(state, event) -> (state, commands)`. It does no I/O and
   reads no clock. The Durable Object passes the time and new identifiers in as inputs.
 - Each event goes through the same loop: load the state, drop the event if it was already applied, run the transition,
   store the new state with the pending commands in one transaction, run the commands, and feed each result back as an
@@ -170,7 +170,7 @@ Decided by [ADR-0002].
   It does not run an agent harness.
 - One step is one model call and the tool calls it asks for. Each step is stored before the next one starts, and the
   loop continues on an alarm.
-- Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `autourgos-sandbox-agent`.
+- Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `krixis-sandbox-agent`.
 - The LLM key comes from Workers Secrets, from Secrets Store or from AI Gateway stored keys. It never reaches the
   sandbox.
 - The Durable Object counts the usage of each model call, and stops the run when the budget is spent.
@@ -180,13 +180,13 @@ Decided by [ADR-0002].
 
 Proposed in [#6]. Credentials decided by [ADR-0002].
 
-- The sandbox is a Cloudflare Container owned by the run's Durable Object. Autourgos drives it from Rust.
+- The sandbox is a Cloudflare Container owned by the run's Durable Object. Krixis drives it from Rust.
 - The `workers-rs` `Container` exposes `running`, `start`, `wait_for_exit`, `destroy`, `signal` and `get_tcp_port`. Its
   startup options are `entrypoint`, `enable_internet` and `env`. It has no `exec` ([ADR-0002],
   [workers-rs `container.rs`]).
-- The container image runs `autourgos-sandbox-agent`, a native Rust HTTP server. It exposes exec (argv, working
+- The container image runs `krixis-sandbox-agent`, a native Rust HTTP server. It exposes exec (argv, working
   directory, timeout, output limits), read, write and diff ([#6]).
-- `autourgos-sandbox-client` reaches the agent through `get_tcp_port`, from the run's Durable Object.
+- `krixis-sandbox-client` reaches the agent through `get_tcp_port`, from the run's Durable Object.
 - The agent resolves real paths, symlinks included, before any read or write. It refuses paths outside the workspace.
 - Containers start with `enable_internet(false)`. How a build fetches its dependencies is open ([#6], [ADR-0002]).
 - A long command cannot be one blocking call, because each step must fit in one alarm. How the agent starts a command
@@ -196,13 +196,13 @@ Proposed in [#6]. Credentials decided by [ADR-0002].
 
 Decided by [ADR-0001] and [ADR-0003]. Proposed in [#7], [#8], [#14], [#21] and [#22].
 
-| Store                                 | Holds                                                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Durable Object SQLite storage         | Run state, applied event ids, pending commands, schedule table ([ADR-0001]).                                   |
-| R2                                    | Run artifacts under `runs/<run_id>/`: intent, plans, decision records, patches, large tool outputs, full logs. |
-| D1, bound to `autourgos-worker`       | Run index, one row per run, updated on each phase change ([ADR-0001]). Calibration scores ([#8]).              |
-| D1, bound only to `autourgos-ingress` | Requester records ([ADR-0003]).                                                                                |
-| A Durable Object for GitHub writes    | Daily write count per repository ([#14]).                                                                      |
+| Store                              | Holds                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Durable Object SQLite storage      | Run state, applied event ids, pending commands, schedule table ([ADR-0001]).                                   |
+| R2                                 | Run artifacts under `runs/<run_id>/`: intent, plans, decision records, patches, large tool outputs, full logs. |
+| D1, bound to `krixis-worker`       | Run index, one row per run, updated on each phase change ([ADR-0001]). Calibration scores ([#8]).              |
+| D1, bound only to `krixis-ingress` | Requester records ([ADR-0003]).                                                                                |
+| A Durable Object for GitHub writes | Daily write count per repository ([#14]).                                                                      |
 
 The run index is a derived view. When it disagrees with the run's Durable Object, the Durable Object wins
 ([ADR-0001]). Workers stream artifacts from and to R2, and never hold a whole repository or diff in memory ([#21]).
@@ -211,7 +211,7 @@ The run index is a derived view. When it disagrees with the run's Durable Object
 
 Proposed in [#8].
 
-- `autourgos-decider` defines a `Decider` trait. It takes a rubric and a context, and returns a decision record.
+- `krixis-decider` defines a `Decider` trait. It takes a rubric and a context, and returns a decision record.
 - A mock decider serves tests and the local mode ([#23]).
 - A fallback decider uses a generative model with constrained decoding on a JSON Schema, where answers are `enum`
   values.
@@ -229,18 +229,18 @@ Proposed in [#8].
 ### Workspace
 
 The repository holds one binary crate today. The workspace below is the target layout. It follows [#3], with the ingress
-split out of `autourgos-worker` as [ADR-0003] requires.
+split out of `krixis-worker` as [ADR-0003] requires.
 
-| Crate                      | Role                                                                                    | Target          |
-| -------------------------- | --------------------------------------------------------------------------------------- | --------------- |
-| `autourgos-core`           | Artifact contracts, identifiers, pure run state machine                                 | Wasm and native |
-| `autourgos-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                     | Wasm and native |
-| `autourgos-decider`        | Decision Model trait, mock and adapters                                                 | Wasm            |
-| `autourgos-sandbox-client` | Client of the sandbox agent, from the run Durable Object                                | Wasm            |
-| `autourgos-sandbox-agent`  | HTTP server inside the Container                                                        | Native          |
-| `autourgos-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003])      | Wasm            |
-| `autourgos-worker`         | Queue consumer and run Durable Object                                                   | Wasm            |
-| `autourgos`                | Command-line tool and local runner ([#23])                                              | Native          |
+| Crate                   | Role                                                                               | Target          |
+| ----------------------- | ---------------------------------------------------------------------------------- | --------------- |
+| `krixis-core`           | Artifact contracts, identifiers, pure run state machine                            | Wasm and native |
+| `krixis-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                | Wasm and native |
+| `krixis-decider`        | Decision Model trait, mock and adapters                                            | Wasm            |
+| `krixis-sandbox-client` | Client of the sandbox agent, from the run Durable Object                           | Wasm            |
+| `krixis-sandbox-agent`  | HTTP server inside the Container                                                   | Native          |
+| `krixis-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003]) | Wasm            |
+| `krixis-worker`         | Queue consumer and run Durable Object                                              | Wasm            |
+| `krixis`                | Command-line tool and local runner ([#23])                                         | Native          |
 
 Which crate holds the agent loop, and which Worker hosts the cron jobs, are open. See
 [Open Questions](#13-open-questions).
@@ -251,11 +251,11 @@ Decided by [ADR-0002] and [ADR-0003]. Proposed in [#7], [#12], [#14] and [#15].
 
 ### Who Holds Which Credential
 
-| Component                                     | Holds                                                                                                                                                                                                                                                      | Never holds                                                                                                                                             |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `autourgos-ingress`                           | Webhook secret (Worker secret). Static allow-list and maintainer list (Worker configuration). Requester records (its own D1). Role lookup credential: a separate GitHub App with the "Metadata" permission (read) only. Producer side of the intake queue. | LLM keys, Decision Model keys, the factory's GitHub App key.                                                                                            |
-| `autourgos-worker` and the run Durable Object | LLM provider keys or an AI Gateway token ([ADR-0002]). Decision Model keys ([ADR-0002]). The factory's GitHub App private key, in Workers Secrets or Secrets Store, and the per-run installation tokens ([#15]). R2 and D1 bindings.                       | Webhook secret, allow-lists, requester records, role lookup credential, producer side of the intake queue, any Cloudflare API token with "Queues Edit". |
-| Sandbox                                       | Nothing.                                                                                                                                                                                                                                                   | Every credential: no LLM key, no AI Gateway token, no Decision Model key, no GitHub token ([ADR-0002], [#7]).                                           |
+| Component                                  | Holds                                                                                                                                                                                                                                                      | Never holds                                                                                                                                             |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `krixis-ingress`                           | Webhook secret (Worker secret). Static allow-list and maintainer list (Worker configuration). Requester records (its own D1). Role lookup credential: a separate GitHub App with the "Metadata" permission (read) only. Producer side of the intake queue. | LLM keys, Decision Model keys, the factory's GitHub App key.                                                                                            |
+| `krixis-worker` and the run Durable Object | LLM provider keys or an AI Gateway token ([ADR-0002]). Decision Model keys ([ADR-0002]). The factory's GitHub App private key, in Workers Secrets or Secrets Store, and the per-run installation tokens ([#15]). R2 and D1 bindings.                       | Webhook secret, allow-lists, requester records, role lookup credential, producer side of the intake queue, any Cloudflare API token with "Queues Edit". |
+| Sandbox                                    | Nothing.                                                                                                                                                                                                                                                   | Every credential: no LLM key, no AI Gateway token, no Decision Model key, no GitHub token ([ADR-0002], [#7]).                                           |
 
 - A Durable Object's `env` holds the bindings of the Worker that defines it. This is why the ingress is a Worker of its
   own ([ADR-0003]).
@@ -268,7 +268,7 @@ Decided by [ADR-0002] and [ADR-0003]. Proposed in [#7], [#12], [#14] and [#15].
 
 1. **GitHub to the ingress.** The ingress checks the signature before it parses anything, then authorizes the sender.
    The payload stays untrusted after these checks ([ADR-0003]).
-2. **Ingress to the orchestrator.** Only `autourgos-ingress` can write to the intake queue ([ADR-0003]).
+2. **Ingress to the orchestrator.** Only `krixis-ingress` can write to the intake queue ([ADR-0003]).
 3. **Run Durable Object to the sandbox.** Every tool call passes the policy checks first ([#11], [#12]). The sandbox has
    no credential and no internet access. Its output is untrusted ([ADR-0002], [#6]).
 4. **Control plane to model providers.** Model output is untrusted. The budget is checked before each call
@@ -386,7 +386,7 @@ stateDiagram-v2
   review gate ([#19]). Once the gate has returned `fix`, the Critic does not review the run again.
 - Proposed here: a run never goes back to `Planning` once `Coding` starts. A plan that proves wrong ends in `Escalated`,
   so the plan attempts stay the only bound on planning.
-- In the first two phases of the [roadmap], Autourgos writes nothing to GitHub. There, `Publishing` only stores the
+- In the first two phases of the [roadmap], Krixis writes nothing to GitHub. There, `Publishing` only stores the
   patch, and `Delivered` means that the patch is stored. A `clarify` outcome stores the question in R2, and the run
   moves to `Closed`, because nobody could read a question that is not posted. From phase 3, `Publishing` also commits to
   the fork and opens the pull request ([Git Flow](#git-flow)), and `clarify` posts the question and moves the run to
@@ -422,7 +422,7 @@ that pick an outcome ([#18]).
 
 ### Events and Commands
 
-Decided by [ADR-0001]. The names below are proposed here. The exact types live in `autourgos-core`.
+Decided by [ADR-0001]. The names below are proposed here. The exact types live in `krixis-core`.
 
 | Event            | From                                                                        | Effect                                                                                       |
 | ---------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -436,15 +436,15 @@ Decided by [ADR-0001]. The names below are proposed here. The exact types live i
 | `CommandFailed`  | A command that returned an error or timed out                               | A retry after a delay, or `Escalated` when the retries run out.                              |
 | `TimerFired`     | A due row of the schedule table                                             | The clarification deadline, the duration limit, a retry, or a check of the kill switch.      |
 
-| Command                  | Does                                                                                   | Checked first                                              |
-| ------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `CallModel`              | One model call of the Architect, the Coder or the Critic.                              | Kill switch, budget.                                       |
-| `CallDecider`            | One call of a decision gate.                                                           | Kill switch, budget.                                       |
-| `CallSandbox`            | One tool call, one hard gate command, or the patch, through `autourgos-sandbox-agent`. | Budget. For a tool call, the policy checks ([#11], [#12]). |
-| `WriteArtifact`          | Write an artifact to R2 ([R2 Layout](#r2-layout)).                                     | None.                                                      |
-| `WriteGitHub`            | Post a comment, commit to the fork or open the pull request ([#14], [#15]).            | Kill switch, `managed_repositories`, daily write cap.      |
-| `SetTimer`, `ClearTimer` | Add or remove a row of the schedule table.                                             | None.                                                      |
-| `UpdateRunIndex`         | Write the run's row to the D1 run index, on each state change.                         | None.                                                      |
+| Command                  | Does                                                                                | Checked first                                              |
+| ------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `CallModel`              | One model call of the Architect, the Coder or the Critic.                           | Kill switch, budget.                                       |
+| `CallDecider`            | One call of a decision gate.                                                        | Kill switch, budget.                                       |
+| `CallSandbox`            | One tool call, one hard gate command, or the patch, through `krixis-sandbox-agent`. | Budget. For a tool call, the policy checks ([#11], [#12]). |
+| `WriteArtifact`          | Write an artifact to R2 ([R2 Layout](#r2-layout)).                                  | None.                                                      |
+| `WriteGitHub`            | Post a comment, commit to the fork or open the pull request ([#14], [#15]).         | Kill switch, `managed_repositories`, daily write cap.      |
+| `SetTimer`, `ClearTimer` | Add or remove a row of the schedule table.                                          | None.                                                      |
+| `UpdateRunIndex`         | Write the run's row to the D1 run index, on each state change.                      | None.                                                      |
 
 - Each event carries an id, and the Durable Object drops an event it already applied. The id of a webhook event is its
   delivery id ([ADR-0001]).
@@ -544,7 +544,7 @@ The handler catches its own errors and sets a new alarm, so a run does not stop 
 
 Proposed here, for the maintainer to confirm. [ADR-0003] leaves this question to [#19] and [#16].
 
-**Proposal.** Removing `autourgos/run` from an issue cancels the issue's run.
+**Proposal.** Removing `krixis/run` from an issue cancels the issue's run.
 
 - GitHub sends an `issues` event with the `unlabeled` action. Its payload schema requires `issue`, `repository` and
   `sender`, and makes `label` optional ([octokit `issues.unlabeled` schema]). The ingress drops an event without
@@ -570,7 +570,7 @@ Proposed here, for the maintainer to confirm. [ADR-0003] leaves this question to
 - Removing the label does nothing, and only the kill switch stops a run.
 
 **What it changes.** Step 3 of the ingress keeps only `labeled` events ([ADR-0003]). This rule needs a change to that
-step, so that the ingress also keeps `issues` events with `unlabeled` and the label `autourgos/run`. Like a resume
+step, so that the ingress also keeps `issues` events with `unlabeled` and the label `krixis/run`. Like a resume
 comment, the event has its own delivery id, so it also needs the run lookup that is still open
 ([Open Questions](#13-open-questions)).
 
@@ -588,10 +588,10 @@ Hard gates run first. Decision gates only run on what the hard gates let through
 | Lint        | The repository's linter.                                                                                                | Sandbox       |
 | Tests       | The repository's test suite.                                                                                            | Sandbox       |
 | Secret scan | A secret scanner, gitleaks or equivalent. A Decision Model question on secrets may stay, as a second layer only ([#9]). | Sandbox       |
-| Final diff  | `autourgos-policy` checks the paths and file modes of the final diff ([#10]).                                           | Control plane |
+| Final diff  | `krixis-policy` checks the paths and file modes of the final diff ([#10]).                                              | Control plane |
 
 - For the MVP, the format, lint and test commands are those of a Rust project, through `cargo` ([#24]).
-- [#24] proposes to make these commands configurable per managed repository. Autourgos reads them from the default
+- [#24] proposes to make these commands configurable per managed repository. Krixis reads them from the default
   branch only, never from the branch the agent changed.
 - The first four gates run in the sandbox, next to the code the Coder wrote. The final diff gate runs in the control
   plane, on the patch.
@@ -602,7 +602,7 @@ Proposed in [#10]. This gate is the authoritative scope check before any pull re
 tool call misses symlinks, and does not see what git will commit. For example, `src/api/../../infra/x` normalizes to
 `infra/x`.
 
-`autourgos-policy` reads the equivalent of `git diff --name-status` with renames, and the file modes, of the final diff.
+`krixis-policy` reads the equivalent of `git diff --name-status` with renames, and the file modes, of the final diff.
 It rejects:
 
 - paths outside `allowed_paths` or inside `forbidden_paths`, on both sides of a rename;
@@ -619,7 +619,7 @@ Property-based tests cover path normalization.
 
 Proposed in [#11].
 
-`autourgos-policy` ships a built-in forbidden list. An intent adds to it with its own `forbidden_paths`, and cannot
+`krixis-policy` ships a built-in forbidden list. An intent adds to it with its own `forbidden_paths`, and cannot
 remove an entry. Only an explicit override, set by a maintainer and logged, can allow one of these paths for one run.
 
 | Pattern                                               | Why                                                                                                                                                            |
@@ -679,7 +679,7 @@ Proposed in [#18].
 The rules below take the proposals of [#18] as they are, except where [Resolution of #18](#resolution-of-18) gives a
 reason to depart from them.
 
-`autourgos-policy` implements the rules. Each gate is one pure function. It takes the rubric, the two thresholds and the
+`krixis-policy` implements the rules. Each gate is one pure function. It takes the rubric, the two thresholds and the
 answers. It returns the outcome of the gate, with the band, the result and the vote of each question. The pull request
 review gate also takes the security mark of triage. The function reads no clock and makes no call ([#21]).
 
@@ -1001,9 +1001,9 @@ limits of a Worker.
 ## 8. Artifact Contracts
 
 Proposed here. [#7], [#17], [#20] and [#22] name these artifacts, but no issue fixes their fields. The fields below are
-a first version, and `autourgos-core` will own the schemas.
+a first version, and `krixis-core` will own the schemas.
 
-Every artifact records the time and identifiers that the Durable Object passed in. `autourgos-core` reads no clock
+Every artifact records the time and identifiers that the Durable Object passed in. `krixis-core` reads no clock
 ([#21]).
 
 ### `intent.json`
@@ -1025,16 +1025,16 @@ Every artifact records the time and identifiers that the Durable Object passed i
 
 ### `plan.json`
 
-| Field        | Meaning                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------ |
-| `run_id`     | The run identifier.                                                                              |
-| `attempt`    | The plan attempt number.                                                                         |
-| `track`      | Light or full ([#19]).                                                                           |
-| `summary`    | What the change does, in a few sentences.                                                        |
-| `steps`      | Ordered steps. Each step names the files it touches.                                             |
-| `files`      | Every path the plan will touch, so that `autourgos-policy` can check it before the Coder starts. |
-| `tests`      | Tests to add or change.                                                                          |
-| `acceptance` | The checks that show the intent is met.                                                          |
+| Field        | Meaning                                                                                       |
+| ------------ | --------------------------------------------------------------------------------------------- |
+| `run_id`     | The run identifier.                                                                           |
+| `attempt`    | The plan attempt number.                                                                      |
+| `track`      | Light or full ([#19]).                                                                        |
+| `summary`    | What the change does, in a few sentences.                                                     |
+| `steps`      | Ordered steps. Each step names the files it touches.                                          |
+| `files`      | Every path the plan will touch, so that `krixis-policy` can check it before the Coder starts. |
+| `tests`      | Tests to add or change.                                                                       |
+| `acceptance` | The checks that show the intent is met.                                                       |
 
 ### `decision_record.json`
 
@@ -1070,7 +1070,7 @@ runs/<run_id>/
 
 Proposed in [#20].
 
-- A `run_id` starts with `autourgos-` and uses only `[a-z0-9-]`, so it is safe in R2 keys.
+- A `run_id` starts with `krixis-` and uses only `[a-z0-9-]`, so it is safe in R2 keys.
 - It is derived from the trigger, for example a digest of the repository, the issue and the delivery id. The digest and
   the inputs for schedules and commands are open.
 - It names the run's Durable Object through `id_from_name`, so creating the same run twice reaches the same object
@@ -1090,7 +1090,7 @@ enqueued.
 1. Read the raw body. Verify `X-Hub-Signature-256` with the webhook secret, in constant time. Answer `401` to a missing
    or wrong signature, before any JSON parsing.
 2. Check the kill switch ([#16]).
-3. Keep only `issues` with `labeled` and the label `autourgos/run`, and `issue_comment` with `created`. Answer `2XX` and
+3. Keep only `issues` with `labeled` and the label `krixis/run`, and `issue_comment` with `created`. Answer `2XX` and
    drop every other event.
 4. Check that the repository is in `managed_repositories`.
 5. Deny the factory's own GitHub App and bot account.
@@ -1098,8 +1098,8 @@ enqueued.
 7. Enqueue the normalized intent, with the requester's login, the rule that allowed it and the delivery id. Answer
    `2XX`.
 
-**Labels.** The trigger label is `autourgos/run`. Every GitHub label that the factory defines or applies follows the
-form `autourgos/<name>`.
+**Labels.** The trigger label is `krixis/run`. Every GitHub label that the factory defines or applies follows the
+form `krixis/<name>`.
 
 **Who may start a run.** Any one of these rules grants access:
 
@@ -1115,7 +1115,7 @@ account rely on the static allow-list until their `role_name` values are confirm
 
 **Denied senders.** The ingress logs the denial and answers `2XX`. It posts nothing on the issue.
 
-**Issue templates.** Templates must not apply `autourgos/run`.
+**Issue templates.** Templates must not apply `krixis/run`.
 
 **Schedules.** A schedule has no sender to check. The operator defines it in the Worker configuration.
 
@@ -1195,10 +1195,10 @@ Proposed in [#21].
 - **Bundle size.** Heavy crates, such as a regex engine, a YAML parser or a full HTTP client, grow the Worker and its
   startup time. CI tracks the Worker bundle size.
 - **Clock.** `std::time::SystemTime::now()` panics on `wasm32-unknown-unknown`: the standard library uses its
-  unsupported time module there ([Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]). `autourgos-core` and
-  `autourgos-policy` take time and identifiers as inputs.
+  unsupported time module there ([Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]). `krixis-core` and
+  `krixis-policy` take time and identifiers as inputs.
 - **Targets.** The workspace builds `wasm32-unknown-unknown` for the Worker crates and native for
-  `autourgos-sandbox-agent` and `autourgos`. CI checks each target ([#6]), and runs
+  `krixis-sandbox-agent` and `krixis`. CI checks each target ([#6]), and runs
   `cargo check --target wasm32-unknown-unknown` on the Worker crates.
 - **Rubrics.** Compiled to JSON at build time. See [Rubrics](#rubrics).
 
@@ -1216,7 +1216,7 @@ Decided by [ADR-0001] and [ADR-0002].
 
 Decided by [ADR-0002]. Proposed in [#6].
 
-- The `workers-rs` `Container` has no `exec`. `autourgos-sandbox-agent` provides it over HTTP.
+- The `workers-rs` `Container` has no `exec`. `krixis-sandbox-agent` provides it over HTTP.
 - A container started with `enable_internet(false)` can only send the HTTP and HTTPS requests that an outbound
   intercept handles. `workers-rs` has no intercept API, and the Rust path to one is not confirmed ([ADR-0002]).
 
@@ -1235,8 +1235,8 @@ Proposed in [#23].
 
 - Traits cover storage, sandbox, decider, LLM and clock.
 - Local implementations: files instead of R2 and D1; a Docker container or a local process running
-  `autourgos-sandbox-agent`; the mock decider; recorded LLM responses.
-- `autourgos run --local <intent.json>` runs from triage to patch, and writes the artifacts to a local directory.
+  `krixis-sandbox-agent`; the mock decider; recorded LLM responses.
+- `krixis run --local <intent.json>` runs from triage to patch, and writes the artifacts to a local directory.
 - Integration tests run this pipeline in CI without network access.
 
 ## 12. Roadmap and Evaluation
@@ -1259,7 +1259,7 @@ From [ADR-0002]:
 2. Which LLM provider, and whether calls go through AI Gateway or straight to the provider.
 3. Where the loop reads the usage of each model call ([#33]). [Limits](#limits) proposes when the run checks and
    charges its budget, and a price table that turns usage into cost.
-4. How `autourgos-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
+4. How `krixis-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
 5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
 6. Which existing harness, if any, would justify reopening the decision.
 7. How the sandbox fetches dependencies while `enable_internet(false)` is on ([#6]).
@@ -1269,7 +1269,7 @@ From [ADR-0003]:
 
 1. Which `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators on a repository owned
    by a personal account. If they are not stable, read the `user.permissions` flags instead.
-2. Whether removing `autourgos/run` cancels the run. [Removing the Label](#removing-the-label) proposes that it does,
+2. Whether removing `krixis/run` cancels the run. [Removing the Label](#removing-the-label) proposes that it does,
    for the maintainer to confirm ([#16], [#19]).
 3. How the command-line tool authenticates. This needs its own ADR.
 
@@ -1277,30 +1277,30 @@ From [ADR-0003]:
 
 Every issue below is open. Its proposal is described in the sections above, and is not decided yet.
 
-| Issue | Open points                                                                                                                                                                                                                                                                                                                              | Section                                                           |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                              | [Sandbox](#sandbox)                                               |
-| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                       | [Git Flow](#git-flow)                                             |
-| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                       | [Decision Providers](#decision-providers)                         |
-| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                             | [Hard Gates](#hard-gates)                                         |
-| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                         | [Final Diff Gate](#final-diff-gate)                               |
-| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                   | [Forbidden Paths](#forbidden-paths)                               |
-| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                              | [Command Allowlist](#command-allowlist)                           |
-| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                             | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
-| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
-| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `autourgos/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
-| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                         | [Audit Trail](#audit-trail-and-retention)                         |
-| [#18] | The calibrated thresholds of each provider, model and rubric version ([#8]). The full question list of each rubric, and how many questions one call may carry ([#8], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                                 | [Decision Gates](#decision-gates)                                 |
-| [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                                | [Run Lifecycle](#6-run-lifecycle)                                 |
-| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                        | [`run_id`](#run_id)                                               |
-| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                         | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
-| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                 | [Agent Context](#agent-context)                                   |
-| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `autourgos-decider` and `autourgos-sandbox-client`.                                                                                                                              | [Local Mode](#local-mode)                                         |
-| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                            | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
+| Issue | Open points                                                                                                                                                                                                                                                                                                                           | Section                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                           | [Sandbox](#sandbox)                                               |
+| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
+| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                    | [Decision Providers](#decision-providers)                         |
+| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
+| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                      | [Final Diff Gate](#final-diff-gate)                               |
+| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                | [Forbidden Paths](#forbidden-paths)                               |
+| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                           | [Command Allowlist](#command-allowlist)                           |
+| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                          | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
+| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                             | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
+| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `krixis/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
+| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                      | [Audit Trail](#audit-trail-and-retention)                         |
+| [#18] | The calibrated thresholds of each provider, model and rubric version ([#8]). The full question list of each rubric, and how many questions one call may carry ([#8], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                              | [Decision Gates](#decision-gates)                                 |
+| [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                             | [Run Lifecycle](#6-run-lifecycle)                                 |
+| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                     | [`run_id`](#run_id)                                               |
+| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                      | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
+| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                              | [Agent Context](#agent-context)                                   |
+| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                 | [Local Mode](#local-mode)                                         |
+| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                         | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
 
 ## References
 
-- Autourgos: issues [#3] to [#24] and the tracking issue [#25]; [ADR-0001], [ADR-0002], [ADR-0003]
+- Krixis: issues [#3] to [#24] and the tracking issue [#25]; [ADR-0001], [ADR-0002], [ADR-0003]
 - Cloudflare:
   - [Queues: batching and retries], [Queues: dead letter queues]
   - [Cron Triggers]

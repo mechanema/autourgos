@@ -1,4 +1,4 @@
-# Autourgos
+# Krixis
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/mechanema/autourgos/blob/main/LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mechanema/autourgos/badge)](https://scorecard.dev/viewer/?uri=github.com/mechanema/autourgos)
@@ -13,7 +13,7 @@ TODO
 
 ## Development
 
-Autourgos is a Rust binary. It needs a stable Rust toolchain (1.85 or later, for the 2024 edition) and
+Krixis is a Rust binary. It needs a stable Rust toolchain (1.85 or later, for the 2024 edition) and
 [prek](https://prek.j178.dev/) for the Git hooks.
 
 ```bash

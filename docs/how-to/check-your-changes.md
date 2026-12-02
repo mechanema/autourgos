@@ -2,13 +2,13 @@
 
 ## Overview
 
-Use this guide before you open a pull request on Autourgos. It runs on your machine the checks that CI runs on the pull
+Use this guide before you open a pull request on Krixis. It runs on your machine the checks that CI runs on the pull
 request: the Git hooks of `.pre-commit-config.yaml` on every kind of file, and format, lint and tests on the Rust code.
 Fixing a failure on your machine is faster than waiting for CI to report it.
 
 ## Prerequisites
 
-- A clone of Autourgos that builds. See the [tutorial](../tutorials/getting-started.md).
+- A clone of Krixis that builds. See the [tutorial](../tutorials/getting-started.md).
 - [prek](https://prek.j178.dev/), 0.5.6 or later. The `minimum_prek_version` field of `.pre-commit-config.yaml` sets
   this version.
 - hawkeye, for the license header hook. CI installs hawkeye 7.1.0.
@@ -86,4 +86,4 @@ Wasm check.
 ## Related
 
 - [CONTRIBUTING](../../CONTRIBUTING.md): how to sign off your work and submit a pull request.
-- [Build and run Autourgos](../tutorials/getting-started.md): the Makefile targets used above.
+- [Build and run Krixis](../tutorials/getting-started.md): the Makefile targets used above.

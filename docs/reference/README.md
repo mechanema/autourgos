@@ -1,11 +1,11 @@
 # Reference
 
-Reference documentation gives **complete technical descriptions** of Autourgos. Use it to look up exact commands,
+Reference documentation gives **complete technical descriptions** of Krixis. Use it to look up exact commands,
 fields, rules and limits.
 
 ## Available Reference
 
-- [Command-line interface](cli.md): what the `autourgos` command does today, and the command planned next.
+- [Command-line interface](cli.md): what the `krixis` command does today, and the command planned next.
 - [Specification](../specification.md): architecture, run lifecycle, gates, artifact contracts, GitHub integration and
   operations. It is a work in progress, and marks each point as decided or proposed.
 
