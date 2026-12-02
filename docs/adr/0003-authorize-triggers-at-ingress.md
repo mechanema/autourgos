@@ -1,6 +1,6 @@
 ---
 adr: 0003
-status: 📝 Proposed
+status: ✅ Accepted
 deciders: Nicolas Lamirault
 consulted:
 informed:
@@ -147,7 +147,9 @@ machine (#19).
 
 ## Decision
 
-Proposed: option 3, a label trigger with the sender checked at ingress. The maintainer decides.
+Accepted by the maintainer on 2026-12-02: option 3, a label trigger with the sender checked at ingress. The questions
+that had a proposed default take it (see [Adopted defaults](#adopted-defaults)); the others stay open as
+[follow-ups](#follow-ups).
 
 The ingress Worker handles each GitHub delivery in this order. An error at any step denies, and nothing is enqueued.
 
@@ -168,11 +170,11 @@ The ingress Worker handles each GitHub delivery in this order. An error at any s
 1. The static allow-list of GitHub logins, in the ingress configuration. An empty list grants nothing.
 2. The sender's role on the repository, from `GET /repos/{owner}/{repo}/collaborators/{username}/permission`. Read
    `role_name`, never `permission`. Accept the base roles Triage, Write, Maintain and Admin. Deny any other role, custom
-   roles included. The exact `role_name` strings for these roles are not confirmed yet (see the open questions).
+   roles included. The exact `role_name` strings for these roles are not confirmed yet (see the follow-ups).
 
 A sender whose `type` is `Bot` or `Organization` passes only through the static allow-list.
 
-**Who may resume a paused run.** The proposal reads "intent author" as the requester: the person whose label started
+**Who may resume a paused run.** This ADR reads "intent author" as the requester: the person whose label started
 the run. It is not the issue author, who can be anyone on a public repository. A `created` comment resumes the run when
 its author is:
 
@@ -190,7 +192,7 @@ bindings. Only `autourgos-ingress` binds:
 
 - the webhook secret, as a Worker secret;
 - the static allow-list and maintainer list, in its Worker configuration;
-- the requester records, in a store of its own (D1 proposed);
+- the requester records, in a store of its own (D1);
 - the GitHub credential that reads roles, with the "Metadata" permission (read) only;
 - the producer side of the intake queue.
 
@@ -204,24 +206,31 @@ so it has no sender to check. How the command surface (CLI) authenticates is out
 **Denied senders.** The ingress logs the denial and answers GitHub with `2XX`. It posts nothing on the issue, so a
 denial costs no GitHub write and tells a stranger nothing.
 
-### Open questions
+### Adopted defaults
 
-1. Intent author: the requester (proposed) or the issue author? If the issue author may answer a clarification, that
-   text reaches the agents without review.
-2. Resume syntax: any comment by the requester or a maintainer, or a command such as `/autourgos resume` followed by the
-   answer?
-3. Other roles: deny the Moderate role and custom roles (proposed), or accept a custom role by its base role?
-4. Role values: which `role_name` strings does GitHub return for Triage, Write and Maintain? If they are not stable,
-   should the check read the `user.permissions` flags instead, with a missing flag counted as false?
-5. Repositories owned by a personal account: what does `role_name` return for a collaborator there? Until this is
-   confirmed, they rely on the static allow-list.
-6. GitHub credential for the role lookup: a separate GitHub App with only "Metadata" (read) (proposed), or a token
-   minted from the factory's App (#15)?
-7. Does removing the `autourgos:run` label cancel the run (#16, #19)?
-8. Organization membership as a third rule, as in strands-factory: is it needed, or is the repository role enough?
-9. Should the ingress tell a denied sender why, with a reaction or a comment?
-10. How does the command surface (CLI) authenticate?
-11. Issue templates: forbid `autourgos:run` in templates (proposed), even though the sender check covers them?
+1. **Intent author** is the requester, not the issue author. A clarification from the issue author would reach the
+   agents without review.
+2. **Resume syntax:** any `created` comment by the requester or a maintainer resumes the run. There is no command
+   syntax.
+3. **Other roles:** the Moderate role and custom roles are denied.
+4. **Repositories owned by a personal account** rely on the static allow-list until their `role_name` values are
+   confirmed.
+5. **Role lookup credential:** a separate GitHub App with only the "Metadata" permission (read), not a token minted
+   from the factory's App (#15).
+6. **Organization membership** is not a rule. The static allow-list and the repository role are enough.
+7. **Denied senders** get no reaction and no comment.
+8. **Issue templates** must not apply `autourgos:run`, even though the sender check covers them.
+
+### Follow-ups
+
+These questions had no proposed default, or need a fact checked before implementation.
+
+1. **Role values:** confirm the `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators
+   on a repository owned by a personal account. If they are not stable, read the `user.permissions` flags instead, with
+   a missing flag counted as false.
+2. **Label removal:** whether removing `autourgos:run` cancels the run belongs to the run state machine (#19) and the
+   kill switch (#16).
+3. **Command surface:** how the CLI authenticates needs its own ADR.
 
 ## Consequences
 
