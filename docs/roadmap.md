@@ -57,12 +57,12 @@ The MVP ends with phase 4. Nothing widens its scope before phase 4 reports its f
 
 ## Phases
 
-| Phase                                                         | Ends with                                                                        | Issues                                                                                 |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [1. Walking skeleton](#phase-1-walking-skeleton)              | `krixis run --local` turns a fixture intent into a patch, offline, in CI         | [#19], [#18], [#40], [#41], [#8], [#9], [#10], [#11], [#12], [#6], [#52], [#33], [#23] |
-| [2. On Cloudflare](#phase-2-on-cloudflare-behind-the-ingress) | A label on an issue of a test repository produces a patch in R2                  | [#13], [#20], [#21], [#22], [#51]                                                      |
-| [3. Security](#phase-3-security-and-the-first-pull-request)   | A label on an issue of the managed repository opens a pull request from the fork | [#15], [#7], [#14], [#16], [#17]                                                       |
-| [4. Evaluation](#phase-4-evaluation-harness)                  | One command replays the reference set and reports the metrics                    | [#34], [#50]                                                                           |
+| Phase                                                         | Ends with                                                                        | Issues                                                                                        |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [1. Walking skeleton](#phase-1-walking-skeleton)              | `krixis run --local` turns a fixture intent into a patch, offline, in CI         | [#19], [#18], [#40], [#55], [#41], [#8], [#9], [#10], [#11], [#12], [#6], [#52], [#33], [#23] |
+| [2. On Cloudflare](#phase-2-on-cloudflare-behind-the-ingress) | A label on an issue of a test repository produces a patch in R2                  | [#13], [#20], [#21], [#22], [#51]                                                             |
+| [3. Security](#phase-3-security-and-the-first-pull-request)   | A label on an issue of the managed repository opens a pull request from the fork | [#15], [#7], [#14], [#16], [#17]                                                              |
+| [4. Evaluation](#phase-4-evaluation-harness)                  | One command replays the reference set and reports the metrics                    | [#34], [#50]                                                                                  |
 
 ### Phase 1: Walking Skeleton
 
@@ -73,7 +73,8 @@ the state machine pure so that the local runner can reuse it.
 **Work, in order:**
 
 1. Close the gaps in the run state machine ([#19]) and define the gate decision rules ([#18]) in the specification.
-   Implement them in `krixis-core` ([#40]) and `krixis-policy` ([#41]).
+   Implement them in `krixis-core` ([#40]) and `krixis-policy` ([#41]), once `krixis-decider` uses the types of
+   `krixis-core` ([#55]).
 2. Build `krixis-decider` around its trait, with the mock decider and the fallback decider ([#8]).
 3. Build the deterministic gates in `krixis-policy`: scope and secrets ([#9]), the final diff ([#10]), the built-in
    forbidden paths ([#11]) and the argv allowlist ([#12]).
@@ -232,7 +233,8 @@ implements.
 | [#19] | Run state machine, in the specification        | [#4], [#5]                                                 | Closed | 1     |
 | [#18] | Gate decision rules, in the specification      | [#19]                                                      | Closed | 1     |
 | [#40] | Run state machine in `krixis-core`             | [#39]                                                      | Closed | 1     |
-| [#41] | Gate decision rules in `krixis-policy`         | [#39], [#40]                                               | Open   | 1     |
+| [#55] | Decider types from `krixis-core`               | None                                                       | Open   | 1     |
+| [#41] | Gate decision rules in `krixis-policy`         | [#39], [#40], [#55]                                        | Open   | 1     |
 | [#8]  | `krixis-decider`                               | [#39]                                                      | Closed | 1     |
 | [#9]  | Scope and secrets as deterministic gates       | [#39]                                                      | Open   | 1     |
 | [#10] | Final diff gate                                | [#39]                                                      | Open   | 1     |
@@ -330,3 +332,4 @@ Checked on 2026-12-02:
 [#50]: https://github.com/mechanema/krixis/issues/50
 [#51]: https://github.com/mechanema/krixis/issues/51
 [#52]: https://github.com/mechanema/krixis/issues/52
+[#55]: https://github.com/mechanema/krixis/issues/55
