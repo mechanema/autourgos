@@ -26,6 +26,11 @@ build/
 **/*.rs.bk
 *.pdb
 
+# Website (Astro, bun, wrangler)
+node_modules/
+.astro/
+.wrangler/
+
 # Test coverage reports
 coverage/
 *.profraw
