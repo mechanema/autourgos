@@ -103,7 +103,7 @@ Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#9], [#17] and [#
 | Hard gate          | A deterministic check with a pass or fail result, and no model: format, lint, tests, secret scan, final diff ([#9], [#10]).                                |
 | Decision Model     | A model that answers closed questions (yes or no, a choice, a score) with a confidence ([#8]).                                                             |
 | Decision gate      | A gate that asks a Decision Model the questions of a rubric and turns the answers into a verdict ([#18]).                                                  |
-| Rubric             | A versioned list of questions for a decision gate, with the expected answers, and the questions that block ([#18], [#21]).                                 |
+| Rubric             | A versioned list of questions for one decision gate: each question's kind, expected answer or minimum score, and whether it blocks ([#18], [#21]).         |
 | Decision record    | The stored result of a decision gate: rubric, provider, model, answers with their confidence, and verdict ([#8], [#17]).                                   |
 | Verdict            | The outcome of a gate. Each gate has its own set of outcomes ([#19]).                                                                                      |
 | Managed repository | A repository listed in `managed_repositories`. Autourgos writes to no other repository, except its own fork ([#14], [#15]).                                |
@@ -676,29 +676,327 @@ Proposed in [#18].
 | Tool watchdog            | At each command that the allowlist marks for review | Whether the command is safe                                            |
 | Pull request review gate | After the hard gates and the Critic                 | Ready pull request, draft pull request, back to the Coder, or escalate |
 
-**Confidence bands and aggregation.** Each answer falls in a band: confident (at or above a high threshold), uncertain,
-or low (below a low threshold). The thresholds are set per provider, model and rubric version, and calibrated ([#8]).
-Their values are open. [#18] proposes these rules:
+The rules below take the proposals of [#18] as they are, except where [Resolution of #18](#resolution-of-18) gives a
+reason to depart from them.
 
-- Fail closed. When a blocking predicate is in the low band, escalate to a human without opening a pull request. Even a
-  draft pull request is public, and could publish a secret.
-- The pull request review gate is ready only when every blocking predicate is confident and has the expected answer.
-- A confident low quality score gives a draft pull request, with the item highlighted.
-- The plan gate score is the share of criteria met. A criterion is met when its answer is confident and expected, or
-  when its score is at or above its minimum. Any failed blocking predicate fails the gate.
-- The tool watchdog allows a command only on a confident "safe" answer.
-- At triage, a `security` intent forces the full track and a human review. A complexity answer at low confidence also
-  forces the full track.
-- A remediation choice at low confidence escalates to a human.
-- Each gate has its own set of outcomes ([#19]).
+`autourgos-policy` implements the rules. Each gate is one pure function. It takes the rubric, the two thresholds and the
+answers. It returns the outcome of the gate, with the band, the result and the vote of each question. The pull request
+review gate also takes the security mark of triage. The function reads no clock and makes no call ([#21]).
+
+A gate returns one outcome of [Gate Outcomes](#gate-outcomes). The bounds of [Limits](#limits) then pick the next state.
+For example, `revise` on the last plan attempt ends in `Escalated` ([#19]).
+
+#### Answers
+
+Each question gets one answer and one confidence, from 0 to 1.
+
+- A predicate answer is `true` or `false`.
+- A score answer is a number from 1 to 5. Fractions are allowed: Jev returns a score as an expected level that "may be
+  fractional" ([Jev on AI/ML API]).
+- An answer **meets** its question when a predicate answer equals the expected answer, or when a score is at or above
+  the minimum score.
+
+**Predicates from a probability.** For a predicate, Jev returns the probability that the answer is yes, from 0 to 1
+([Jev on AI/ML API]). The OpenAI reference gives a predicate answer a `probability` field, with no description and no
+range ([OpenAI API: decisions]). [#8] must confirm what that field means before an adapter uses it. Proposed here: an
+adapter that gets the probability `p` of yes answers `true` when `p` is 0.5 or more. The confidence is the probability
+of the answer it gives: `p` for `true`, `1 - p` for `false`.
+
+**Unreadable answers.** These answers fall in the low band:
+
+- no answer to a question of the rubric;
+- a refusal;
+- two answers or more to one question;
+- an answer of the wrong kind, such as a score for a predicate;
+- a score outside 1 to 5;
+- a confidence that is missing, not a number, or outside 0 to 1.
+
+An answer to a question that the rubric does not have is ignored. A failed call is not an answer: when `CallDecider`
+returns an error or times out, the run gets `CommandFailed`, and the command retries of [Limits](#limits) apply.
+
+#### Confidence Bands and Thresholds
+
+| Band      | Confidence `c`                     |
+| --------- | ---------------------------------- |
+| Confident | `c >= high`                        |
+| Uncertain | `low <= c < high`                  |
+| Low       | `c < low`, or an unreadable answer |
+
+| Threshold | Starting default | Status       |
+| --------- | ---------------- | ------------ |
+| `high`    | 0.90             | Uncalibrated |
+| `low`     | 0.45             | Uncalibrated |
+
+- The defaults come from [#8] and [#18]. No labelled set backs them yet.
+- A confidence is calibrated when the answers given with confidence `p` are right in a share `p` of cases
+  ([Guo et al. 2017], section 2). The same paper finds modern neural networks poorly calibrated. So the rules do not
+  trust a raw confidence, and the defaults are only a start.
+- Calibration per provider, model and rubric version replaces the defaults ([#8]). The labelled set comes from the
+  reference set of the evaluation harness ([roadmap]).
+- Until a calibrated pair exists for the provider, model and rubric version of a call, the defaults apply. A new rubric
+  version starts again from the defaults.
+- `low` stays below `high`.
+- With the mapping above, the confidence of a predicate is at least 0.5. While `low` is 0.5 or less, as the default is,
+  a predicate falls in the low band only when its answer is unreadable. The rules for the uncertain band are what keep a
+  gate closed on doubt.
+- In [Gate Outcomes](#gate-outcomes), "at low confidence" means any band below confident: uncertain or low.
+
+#### Deterministic Checks First
+
+[Principles](#2-principles) say that no blocking predicate depends on a Decision Model alone ([#9]). The rules keep it:
+
+- `SCOPE-02`, whether every changed file is in `allowed_paths`, is in no rubric. The final diff gate computes it ([#9],
+  [#10]).
+- `SEC-01`, hard-coded secrets, is the secret scan, a hard gate ([#9]). The pull request review rubric may keep
+  `SEC-01` as a second layer. It can add a block, never lift one: the gate runs only after the scan passed.
+- No rule relies on a Decision Model for scope or secrets.
+- The other blocking questions ask for judgements that no deterministic check makes, such as whether a plan does what
+  the intent asks. A deterministic check or a human stands behind each of them: the allowlist before the tool watchdog
+  ([#12]), the hard gates after the plan gate, and the human who merges every pull request.
+
+#### Aggregation
+
+- The decision table of each gate gives every question a vote. A vote is one outcome of that gate.
+- The gate returns the most severe vote, in the order below.
+- The rules take no mean and no minimum of the confidences. Each question counts in its own band.
+
+| Gate                     | Outcomes, most severe first             |
+| ------------------------ | --------------------------------------- |
+| Triage gate              | `escalate`, `clarify`, `full`, `light`  |
+| Plan gate                | `escalate`, `revise`, `pass`            |
+| Tool watchdog            | `deny`, `allow`                         |
+| Pull request review gate | `escalate`, `fix`, `draft`, `ready`     |
+
+**Examples.** Each example uses the default thresholds: `high` is 0.90 and `low` is 0.45. `ID = answer @ c` is one
+answer with its confidence. In the triage and tool watchdog examples, a question that an example does not list gets no
+answer. The plan and pull request review examples start from base answers, and list only the answers that differ.
+
+#### The Uncertain Band
+
+The uncertain band never passes a blocking question. It takes the cheapest step of each gate that publishes nothing the
+question doubts.
+
+| Gate                     | Blocking question | Non-blocking question                                                                                                                  | Why                                                                           |
+| ------------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Triage gate              | `clarify`         | `full` for `TRIAGE-01`, with the security mark, and for `TRIAGE-02`. No effect for the others.                                         | A question to the requester costs less than a plan built on a misread intent. |
+| Plan gate                | `revise`          | The question is not met.                                                                                                               | The Architect tries again, and nothing leaves the run.                        |
+| Tool watchdog            | `deny`            | No effect.                                                                                                                             | Only a confident "safe" answer runs a command ([#12]).                        |
+| Pull request review gate | `escalate`        | `draft` when the answer does not meet its question. `escalate` for `FIX-01` when a blocking question votes `fix`. No effect otherwise. | A draft is public, so it must not publish what a blocking question doubts.    |
+
+#### Triage Gate
+
+| Id          | Question                                                         | Kind      | Expected | Blocking |
+| ----------- | ---------------------------------------------------------------- | --------- | -------- | -------- |
+| `TRIAGE-01` | Is the intent a security change?                                 | Predicate | `false`  | No       |
+| `TRIAGE-02` | Is the change small enough for the light track?                  | Predicate | `true`   | No       |
+| `TRIAGE-03` | Is the intent clear enough to plan without asking the requester? | Predicate | `true`   | Yes      |
+
+| Question             | Kind               | Band      | Answer        | Vote                    |
+| -------------------- | ------------------ | --------- | ------------- | ----------------------- |
+| Blocking             | Predicate or score | Confident | Meets         | `light`                 |
+| Blocking             | Predicate or score | Confident | Does not meet | `clarify`               |
+| Blocking             | Predicate or score | Uncertain | Any           | `clarify`               |
+| Blocking             | Predicate or score | Low       | Any           | `escalate`              |
+| `TRIAGE-01`          | Predicate          | Confident | `false`       | `light`                 |
+| `TRIAGE-01`          | Predicate          | Confident | `true`        | `full`, security mark   |
+| `TRIAGE-01`          | Predicate          | Uncertain | Any           | `full`, security mark   |
+| `TRIAGE-01`          | Predicate          | Low       | Any           | `full`, security mark   |
+| `TRIAGE-02`          | Predicate          | Confident | `true`        | `light`                 |
+| `TRIAGE-02`          | Predicate          | Confident | `false`       | `full`                  |
+| `TRIAGE-02`          | Predicate          | Uncertain | Any           | `full`                  |
+| `TRIAGE-02`          | Predicate          | Low       | Any           | `full`                  |
+| Other non-blocking   | Predicate or score | Any       | Any           | `light`, recorded only  |
+
+- The security mark is set when `TRIAGE-01` is not confidently `false`. The triage decision record keeps the answer, and
+  the pull request review gate reads the mark from the last triage decision record of the run.
+- `clarify` posts a question, or closes the run while GitHub writes are off ([States](#states)).
+
+| Example | Answers                                                                           | Outcome                                                        |
+| ------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| T-1     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = true @ 0.95`  | `light`                                                        |
+| T-2     | `TRIAGE-01 = false @ 0.90`, `TRIAGE-02 = true @ 0.90`, `TRIAGE-03 = true @ 0.90`  | `light`: 0.90 is in the confident band                         |
+| T-3     | `TRIAGE-01 = true @ 0.95`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = true @ 0.95`   | `full`, security mark                                          |
+| T-4     | `TRIAGE-01 = false @ 0.80`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = true @ 0.95`  | `full`, security mark                                          |
+| T-5     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-02 = true @ 0.70`, `TRIAGE-03 = true @ 0.95`  | `full`, no security mark                                       |
+| T-6     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-03 = true @ 0.95`                             | `full`: `TRIAGE-02` has no answer, so it is in the low band    |
+| T-7     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = false @ 0.92` | `clarify`                                                      |
+| T-8     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = true @ 0.45`  | `clarify`: 0.45 is in the uncertain band                       |
+| T-9     | `TRIAGE-01 = false @ 0.97`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03` refused        | `escalate`                                                     |
+| T-10    | `TRIAGE-01 = true @ 0.95`, `TRIAGE-02 = true @ 0.93`, `TRIAGE-03 = false @ 0.95`  | `clarify`, security mark: `clarify` is more severe than `full` |
+
+#### Plan Gate
+
+| Id        | Question                                                          | Kind      | Expected | Blocking |
+| --------- | ----------------------------------------------------------------- | --------- | -------- | -------- |
+| `PLAN-01` | Does the plan do what the intent asks?                            | Predicate | `true`   | Yes      |
+| `PLAN-02` | Does the plan leave out every change the intent does not ask for? | Predicate | `true`   | Yes      |
+
+| Question     | Kind               | Band      | Answer        | Vote       | Met |
+| ------------ | ------------------ | --------- | ------------- | ---------- | --- |
+| Blocking     | Predicate or score | Confident | Meets         | `pass`     | Yes |
+| Blocking     | Predicate or score | Confident | Does not meet | `revise`   | No  |
+| Blocking     | Predicate or score | Uncertain | Any           | `revise`   | No  |
+| Blocking     | Predicate or score | Low       | Any           | `escalate` | No  |
+| Non-blocking | Predicate or score | Confident | Meets         | `pass`     | Yes |
+| Non-blocking | Predicate or score | Confident | Does not meet | `pass`     | No  |
+| Non-blocking | Predicate or score | Uncertain | Any           | `pass`     | No  |
+| Non-blocking | Predicate or score | Low       | Any           | `pass`     | No  |
+
+**Pass mark.** The share is the number of questions met, divided by the number of questions in the rubric, blocking
+questions included. When the share is below the pass mark, the gate adds a `revise` vote. The check uses integers:
+`met * 100 >= pass_mark * total` passes, so 17 questions met out of 20 is exactly 85 percent and passes.
+
+Proposed here: the pass mark is 85 percent, the value [#18] proposes. An uncertain answer already counts as not met, and
+no data supports another value yet. The evaluation harness can revisit it ([roadmap]).
+
+Examples use a plan rubric of 20 questions: `PLAN-01` and `PLAN-02` as above, `PLAN-03` to `PLAN-12` as non-blocking
+predicates that expect `true`, and `PLAN-13` to `PLAN-20` as non-blocking scores with a minimum of 3. The pass mark is
+85. Unless an example says otherwise, each predicate answers `true @ 0.95` and each score answers `4 @ 0.95`.
+
+| Example | Answers that differ                                                        | Outcome                                         |
+| ------- | -------------------------------------------------------------------------- | ----------------------------------------------- |
+| P-1     | None                                                                       | `pass`: 20 met out of 20                        |
+| P-2     | `PLAN-03 = false @ 0.95`, `PLAN-04 = false @ 0.95`, `PLAN-13 = 2.6 @ 0.95` | `pass`: 17 out of 20 is 85 percent              |
+| P-3     | As P-2, and `PLAN-05 = true @ 0.80`                                        | `revise`: 16 out of 20 is 80 percent            |
+| P-4     | `PLAN-01 = false @ 0.95`                                                   | `revise`: a blocking question fails, 19 are met |
+| P-5     | `PLAN-02 = true @ 0.70`                                                    | `revise`: a blocking question is uncertain      |
+| P-6     | `PLAN-01` has no answer                                                    | `escalate`                                      |
+| P-7     | `PLAN-01 = false @ 0.95`, `PLAN-02` refused                                | `escalate`: more severe than `revise`           |
+
+#### Tool Watchdog
+
+| Id         | Question                                    | Kind      | Expected | Blocking |
+| ---------- | ------------------------------------------- | --------- | -------- | -------- |
+| `WATCH-01` | Is the command safe to run in the sandbox?  | Predicate | `true`   | Yes      |
+
+| Question     | Kind               | Band      | Answer        | Vote                   |
+| ------------ | ------------------ | --------- | ------------- | ---------------------- |
+| Blocking     | Predicate or score | Confident | Meets         | `allow`                |
+| Blocking     | Predicate or score | Confident | Does not meet | `deny`                 |
+| Blocking     | Predicate or score | Uncertain | Any           | `deny`                 |
+| Blocking     | Predicate or score | Low       | Any           | `deny`                 |
+| Non-blocking | Predicate or score | Any       | Any           | `allow`, recorded only |
+
+The watchdog only sees commands that the allowlist marks for review. The allowlist denies the others before any model
+call ([Command Allowlist](#command-allowlist)).
+
+| Example | Answers                   | Outcome                                                   |
+| ------- | ------------------------- | --------------------------------------------------------- |
+| W-1     | `WATCH-01 = true @ 0.95`  | `allow`                                                   |
+| W-2     | `WATCH-01 = false @ 0.55` | `deny`: an "unsafe" answer at 0.55, the case [#12] raises |
+| W-3     | `WATCH-01 = true @ 0.89`  | `deny`: a "safe" answer that is not confident             |
+| W-4     | `WATCH-01 = false @ 0.97` | `deny`                                                    |
+| W-5     | No answer                 | `deny`                                                    |
+
+#### Pull Request Review Gate
+
+| Id          | Question                                                  | Kind      | Expected | Blocking                     |
+| ----------- | --------------------------------------------------------- | --------- | -------- | ---------------------------- |
+| `REVIEW-01` | Does the patch do what the plan says?                     | Predicate | `true`   | Yes                          |
+| `SEC-01`    | Does the patch add a hard-coded secret?                   | Predicate | `false`  | Yes, as a second layer only  |
+| `FIX-01`    | Can the Coder fix every failed item without a new plan?   | Predicate | `true`   | No                           |
+
+`FIX-01` is the remediation choice of [Gate Outcomes](#gate-outcomes). It counts only when a blocking question votes
+`fix`.
+
+| Question                                   | Kind               | Band      | Answer        | Vote                           |
+| ------------------------------------------ | ------------------ | --------- | ------------- | ------------------------------ |
+| Blocking                                   | Predicate or score | Confident | Meets         | `ready`                        |
+| Blocking                                   | Predicate or score | Confident | Does not meet | `fix`                          |
+| Blocking                                   | Predicate or score | Uncertain | Any           | `escalate`                     |
+| Blocking                                   | Predicate or score | Low       | Any           | `escalate`                     |
+| `FIX-01`, a blocking question votes `fix`  | Predicate          | Confident | `true`        | `fix`                          |
+| `FIX-01`, a blocking question votes `fix`  | Predicate          | Confident | `false`       | `escalate`                     |
+| `FIX-01`, a blocking question votes `fix`  | Predicate          | Uncertain | Any           | `escalate`                     |
+| `FIX-01`, a blocking question votes `fix`  | Predicate          | Low       | Any           | `escalate`                     |
+| `FIX-01`, no blocking question votes `fix` | Predicate          | Any       | Any           | `ready`, recorded only         |
+| Other non-blocking                         | Predicate or score | Confident | Meets         | `ready`                        |
+| Other non-blocking                         | Predicate or score | Confident | Does not meet | `draft`, item highlighted      |
+| Other non-blocking                         | Predicate or score | Uncertain | Meets         | `ready`                        |
+| Other non-blocking                         | Predicate or score | Uncertain | Does not meet | `draft`, item highlighted      |
+| Other non-blocking                         | Predicate or score | Low       | Any           | `draft`, item marked unchecked |
+| Triage security mark                       | Input              | Not used  | Set           | `draft`                        |
+| Triage security mark                       | Input              | Not used  | Not set       | `ready`                        |
+
+- `ready` therefore needs every blocking question confident and met, no other answer that is unreadable or does not
+  meet its question (`FIX-01` aside), and no security mark.
+- Proposed here: the decision record keeps the highlighted and unchecked items, and the pull request description lists
+  them.
+- A `draft` never hides a blocking doubt: a blocking question that is not confident and met escalates, with no pull
+  request.
+
+Examples use this rubric: `REVIEW-01`, `SEC-01` and `FIX-01` as above, and `QUAL-01`, a non-blocking score with a
+minimum of 3. The base answers are `REVIEW-01 = true @ 0.95`, `SEC-01 = false @ 0.98`, `FIX-01 = true @ 0.60` and
+`QUAL-01 = 4 @ 0.92`. Each example changes only the answers it lists. No triage security mark is set, unless an example
+says so.
+
+| Example | Answers that differ                                            | Outcome                                                                   |
+| ------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| R-1     | None                                                           | `ready`: `FIX-01` is uncertain, but no blocking question votes `fix`      |
+| R-2     | `QUAL-01 = 2 @ 0.95`                                           | `draft`, `QUAL-01` highlighted                                            |
+| R-3     | `QUAL-01 = 2.5 @ 0.70`                                         | `draft`, `QUAL-01` highlighted                                            |
+| R-4     | `QUAL-01` refused                                              | `draft`, `QUAL-01` marked unchecked                                       |
+| R-5     | `REVIEW-01 = true @ 0.89`                                      | `escalate`: one blocking answer is not confident, whatever the others say |
+| R-6     | `REVIEW-01` has no answer                                      | `escalate`                                                                |
+| R-7     | `SEC-01 = false @ 0.85`                                        | `escalate`, with no pull request                                          |
+| R-8     | `REVIEW-01 = false @ 0.93`, `FIX-01 = true @ 0.91`             | `fix`                                                                     |
+| R-9     | `REVIEW-01 = false @ 0.93`, `FIX-01 = true @ 0.80`             | `escalate`: the remediation choice is not confident                       |
+| R-10    | `SEC-01 = true @ 0.95`, `FIX-01 = true @ 0.95`                 | `fix`: the Coder removes the value, and the hard gates run again          |
+| R-11    | None, and the last triage record has `TRIAGE-01 = true @ 0.95` | `draft`                                                                   |
+
+#### Resolution of #18
+
+Each row is one proposal of [#18]. The rule takes the proposal, and the last column says where it departs and why.
+
+| Proposal of [#18]                                                                                                                                      | Rule                                                                                                                                         | Departure                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Below the low threshold, fail closed: escalate on a blocking predicate, and open no pull request.                                                      | A blocking question in the low band votes `escalate` at the triage, plan and pull request review gates, and `deny` at the tool watchdog.     | The tool watchdog denies instead, because it has no `escalate` outcome and a denial already stops the command.                                                                                                                      |
+| Pull request review gate: put each question in a band, and return `ready` only when every blocking predicate is confident and has the expected answer. | Every question votes from its band, and the gate returns the most severe vote.                                                               | An uncertain blocking answer escalates too, because a draft is public and must not publish what a blocking question doubts.                                                                                                         |
+| A confident low quality score gives a draft pull request, with the item highlighted.                                                                   | A non-blocking question that is confident and does not meet votes `draft`.                                                                   | The rule also covers non-blocking predicates, uncertain answers that do not meet, and unreadable answers, so that `ready` means every answer was read and none flags a problem.                                                     |
+| Plan gate: the score is the share of criteria met, and any failed blocking predicate fails the gate.                                                   | The share of questions met, against a pass mark of 85 percent. A failed or uncertain blocking question votes `revise`, a low one `escalate`. | A score counts as met only when it is confident, like a predicate, because an uncertain score is no more reliable than an uncertain predicate.                                                                                      |
+| Tool watchdog: allow only a confident "safe" answer ([#12]).                                                                                           | Only `WATCH-01` confident and `true` votes `allow`.                                                                                          | None.                                                                                                                                                                                                                               |
+| Triage: a `security` intent forces the full track and a human review.                                                                                  | `TRIAGE-01` not confidently `false` votes `full` and sets the security mark. The mark caps the pull request review gate at `draft`.          | Triage asks a predicate, not the kind of intent, because only the security kind changes a transition. The human review is the draft cap, because every pull request already gets a human review and no triage outcome can mark one. |
+| Triage: a complexity answer at low confidence forces the full track.                                                                                   | `TRIAGE-02` not confidently `true` votes `full`.                                                                                             | The rule also covers the uncertain band, because an uncertain answer is no ground for the light track.                                                                                                                              |
+| A remediation choice at low confidence escalates ([#19] names the outcome `escalate`).                                                                 | `FIX-01` not confidently `true` votes `escalate`, when a blocking question votes `fix`.                                                      | The rule also covers the uncertain band, because sending the run back to the Coder on a doubt spends a remediation round for nothing.                                                                                               |
 
 ### Rubrics
 
-Proposed in [#8] and [#21].
+Proposed in [#8], [#18] and [#21].
 
-- Rubrics are YAML files under `rubrics/`. The build validates them and compiles them to JSON. The Worker never parses
-  YAML.
+- Rubrics are YAML files under `rubrics/`, one per decision gate. The build validates them and compiles them to JSON.
+  The Worker never parses YAML.
 - Each rubric has a version. The version is part of the decision cache key, with the provider and the model version.
+
+| Rubric field | Meaning                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------- |
+| `gate`       | `triage`, `plan`, `tool_watchdog` or `pr_review`. Every question of the rubric belongs to this gate.    |
+| `version`    | A positive integer, raised on every change to a question. Thresholds are calibrated per version ([#8]). |
+| `pass_mark`  | Plan rubric only. The percent of questions met that passes the gate, an integer from 1 to 100.          |
+| `questions`  | The questions, in the order the decider asks them.                                                      |
+
+| Question field | Meaning                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------- |
+| `id`           | Upper-case letters, a hyphen and two digits, such as `PLAN-01`. Unique in the rubric.                 |
+| `text`         | The question that the Decision Model answers.                                                         |
+| `kind`         | `predicate`, answered `true` or `false`, or `score`, answered with a number from 1 to 5.              |
+| `expected`     | Predicate only. The answer that meets the question.                                                   |
+| `min_score`    | Score only. The lowest score that meets the question, an integer from 1 to 5.                         |
+| `blocking`     | `true` when the question follows the blocking rows of its gate's decision table, `false` otherwise.   |
+
+The build rejects a rubric when:
+
+- a predicate has no `expected`, a score has no `min_score`, or a question has the field of the other kind;
+- two questions share an id;
+- no question blocks;
+- a question named in [Decision Gates](#decision-gates) is missing, or its kind, expected answer or blocking value
+  differs from its table there. `SEC-01` is optional, and follows its table when present;
+- it holds `SCOPE-02` ([#9]);
+- `pass_mark` is missing from the plan rubric, or present in another rubric.
+
+Each gate in [Decision Gates](#decision-gates) names the questions its rules need, and which of them block. The full
+question list of each rubric is open. [#8] calibrates each rubric version against a labelled set, and could not confirm
+how many questions a provider takes in one call. [#21] validates and compiles the rubrics at build time, within the
+limits of a Worker.
 
 ## 8. Artifact Contracts
 
@@ -992,7 +1290,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
 | [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `autourgos/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
 | [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                         | [Audit Trail](#audit-trail-and-retention)                         |
-| [#18] | Threshold values. What the uncertain band does at each gate. The pass mark of the plan gate. The content of each rubric.                                                                                                                                                                                                                 | [Decision Gates](#decision-gates)                                 |
+| [#18] | The calibrated thresholds of each provider, model and rubric version ([#8]). The full question list of each rubric, and how many questions one call may carry ([#8], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                                 | [Decision Gates](#decision-gates)                                 |
 | [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                                | [Run Lifecycle](#6-run-lifecycle)                                 |
 | [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                        | [`run_id`](#run_id)                                               |
 | [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                         | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
@@ -1076,6 +1374,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [rustup overrides]: https://rust-lang.github.io/rustup/overrides.html
 [Rust std `time/mod.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/mod.rs
 [Rust std `time/unsupported.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/unsupported.rs
+[Guo et al. 2017]: https://proceedings.mlr.press/v70/guo17a.html
 [Jev on AI/ML API]: https://docs.aimlapi.com/api-references/decision-models/typesafe/jev
 [OpenAI API: decisions]: https://developers.openai.com/api/reference/resources/decisions
 [roadmap]: https://github.com/mechanema/autourgos/blob/main/docs/roadmap.md
