@@ -4,7 +4,7 @@
 [package]
 name = "autourgos"
 # Bumped by release-please (release-type rust): keep it equal to .release-please-manifest.json.
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "TODO: project description"

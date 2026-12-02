@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0 (2026-12-02)
+
+
+### 🚀 Features
+
+* bootstrap autourgos as a rust binary ([a6bd22b](https://github.com/mechanema/autourgos/commit/a6bd22b49dad93c340e1bed011ecde3805f6885b))
+* bootstrap autourgos as a rust binary ([077e533](https://github.com/mechanema/autourgos/commit/077e533cf18120733b2bbfa4371ed76b2f2bb479))
+
+
+### 📚 Documentation
+
+* **adr:** accept ADR-0002 and ADR-0003 ([#29](https://github.com/mechanema/autourgos/issues/29)) ([d5c3823](https://github.com/mechanema/autourgos/commit/d5c3823626364c239f9fa5cec13d9d5fcf86e0b2)), closes [#5](https://github.com/mechanema/autourgos/issues/5) [#13](https://github.com/mechanema/autourgos/issues/13)
+* **adr:** host the orchestrator in a Rust Durable Object ([f92cc4b](https://github.com/mechanema/autourgos/commit/f92cc4b0b3f8d655c39deec7742552d9a458a797))
+* **adr:** host the orchestrator in a Rust Durable Object ([e6d61a3](https://github.com/mechanema/autourgos/commit/e6d61a35849707570eaa2066f54d37a6d0bda239)), closes [#4](https://github.com/mechanema/autourgos/issues/4)
+* **adr:** propose ingress authorization for run triggers ([4562d00](https://github.com/mechanema/autourgos/commit/4562d00093e2442d2d980c0a194908d9b0224a79))
+* **adr:** propose ingress authorization for run triggers ([dad4b4b](https://github.com/mechanema/autourgos/commit/dad4b4b956b794f83aad4423a39674433a9604a5)), closes [#13](https://github.com/mechanema/autourgos/issues/13)
+* **adr:** propose running the agent loop in the control plane ([d323f56](https://github.com/mechanema/autourgos/commit/d323f56a79adfcda1a6f585c3bc4a65576571016))
+* **adr:** propose running the agent loop in the control plane ([752dfb6](https://github.com/mechanema/autourgos/commit/752dfb61b53a9e41e9dda75bd533a6f47b53a460)), closes [#5](https://github.com/mechanema/autourgos/issues/5)
+* **roadmap:** add the roadmap and the MVP scope ([#30](https://github.com/mechanema/autourgos/issues/30)) ([102cc88](https://github.com/mechanema/autourgos/commit/102cc88e1421049eed21b7f1c03e1b72a7a33d8b)), closes [#24](https://github.com/mechanema/autourgos/issues/24)
