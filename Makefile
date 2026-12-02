@@ -7,6 +7,10 @@ SHELL = /bin/bash -o pipefail
 
 DIR = $(shell pwd)
 
+# The crates that docs/specification.md, section 4 "Workspace", targets at Wasm, alone or with native.
+WASM_TARGET = wasm32-unknown-unknown
+WASM_CRATES = autourgos-core autourgos-policy autourgos-decider autourgos-sandbox-client autourgos-ingress autourgos-worker
+
 # Colors for terminal output
 NO_COLOR=\033[0m
 OK_COLOR=\033[32;01m
@@ -58,20 +62,25 @@ clean: ## Clean project
 ##@ Development
 
 .PHONY: build
-build: ## Build the project
+build: ## Build every crate of the workspace
 	@echo -e "$(INFO)$(INFO_COLOR)[Build] Processing $(NO_COLOR)"
-	@cargo build
+	@cargo build --workspace
 
 .PHONY: test
-test: ## Run the tests
+test: ## Run the tests of every crate of the workspace
 	@echo -e "$(INFO)$(INFO_COLOR)[Test] Processing $(NO_COLOR)"
-	@cargo test
+	@cargo test --workspace --all-features
 
 .PHONY: lint
-lint: ## Check formatting and run clippy (warnings as errors)
+lint: ## Check formatting and run clippy on the workspace (warnings as errors)
 	@echo -e "$(INFO)$(INFO_COLOR)[Lint] Processing $(NO_COLOR)"
 	@cargo fmt --all -- --check
-	@cargo clippy --all-targets --all-features -- -D warnings
+	@cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+.PHONY: wasm-check
+wasm-check: ## Check the Wasm crates on wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown)
+	@echo -e "$(INFO)$(INFO_COLOR)[Wasm] Checking $(WASM_CRATES) $(NO_COLOR)"
+	@cargo check --target $(WASM_TARGET) $(addprefix --package ,$(WASM_CRATES))
 
 .PHONY: fmt
 fmt: ## Format the code
@@ -79,9 +88,9 @@ fmt: ## Format the code
 	@cargo fmt --all
 
 .PHONY: run
-run: ## Run the binary (pass arguments with ARGS="...")
+run: ## Run the autourgos binary (pass arguments with ARGS="...")
 	@echo -e "$(INFO)$(INFO_COLOR)[Run] Processing $(NO_COLOR)"
-	@cargo run -- $(ARGS)
+	@cargo run --package autourgos -- $(ARGS)
 
 ##@ Quality
 

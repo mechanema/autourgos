@@ -70,9 +70,9 @@ repos:
     priority: 6
   - id: cargo-clippy
     name: "✅ rust / Clippy lints (cargo clippy)"
-    entry: cargo clippy --all-targets --all-features -- -D warnings
+    entry: cargo clippy --workspace --all-targets --all-features -- -D warnings
     language: system
-    files: (\.rs|^Cargo\.(toml|lock))$
+    files: (\.rs|(^|/)Cargo\.(toml|lock))$
     pass_filenames: false
     priority: 20
   # Git exports GIT_INDEX_FILE to hooks: when cargo audit updates ~/.cargo/advisory-db, its checkout would

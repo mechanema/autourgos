@@ -38,8 +38,8 @@ Build Autourgos with the Makefile:
 make build
 ```
 
-The `build` target runs `cargo build`. Cargo compiles the `autourgos` crate and writes the binary to
-`target/debug/autourgos`. The build ends with a line that starts with `Finished`.
+The `build` target runs `cargo build --workspace`. Cargo compiles every crate of the workspace and writes the
+`autourgos` binary to `target/debug/autourgos`. The build ends with a line that starts with `Finished`.
 
 ## Step 3: Run the Binary
 
@@ -66,8 +66,8 @@ Run the test suite:
 make test
 ```
 
-The `test` target runs `cargo test`. One test, `prints_name_and_version`, starts the binary and checks the line it
-prints. The output ends with:
+The `test` target runs `cargo test --workspace --all-features`. One test, `prints_name_and_version`, starts the binary
+and checks the line it prints. Among the results of the other crates, which have no test yet, the output shows:
 
 ```text
 running 1 test
