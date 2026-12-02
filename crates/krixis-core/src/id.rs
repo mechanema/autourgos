@@ -199,9 +199,10 @@ impl FromStr for PatchHash {
             return Err(invalid());
         }
         let mut bytes = [0_u8; 32];
-        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-            let high = hex_value(pair[0]).ok_or_else(invalid)?;
-            let low = hex_value(pair[1]).ok_or_else(invalid)?;
+        let (pairs, _) = digits.as_chunks::<2>();
+        for (byte, &[high, low]) in bytes.iter_mut().zip(pairs) {
+            let high = hex_value(high).ok_or_else(invalid)?;
+            let low = hex_value(low).ok_or_else(invalid)?;
             *byte = (high << 4) | low;
         }
         Ok(Self(bytes))
