@@ -1,7 +1,7 @@
 # Autourgos Specification
 
 Autourgos is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. A
-human reviews every pull request and decides to merge it. Autourgos is inspired by [strands-factory].
+human reviews every pull request and decides to merge it.
 
 Status: work in progress, last updated on 2026-12-02. The tracking issue is [#25].
 
@@ -41,7 +41,7 @@ Decided by [ADR-0001] and [ADR-0003]. Proposed in [#15] and [#24].
 
 Autourgos takes an intent and returns a pull request that passed every gate. An intent comes from one of three sources:
 
-- a GitHub issue that an authorized person labels `autourgos:run` ([ADR-0003]);
+- a GitHub issue that an authorized person labels `autourgos/run` ([ADR-0003]);
 - a schedule that the operator defines in the Worker configuration ([ADR-0003]);
 - a command from the `autourgos` command-line tool. How the command authenticates is open ([ADR-0003]).
 
@@ -62,7 +62,7 @@ Autourgos never:
 
 [#24] proposes a narrow first version:
 
-- one trigger: the `autourgos:run` label on an issue;
+- one trigger: the `autourgos/run` label on an issue;
 - one managed repository;
 - Rust projects only.
 
@@ -584,13 +584,16 @@ enqueued.
 1. Read the raw body. Verify `X-Hub-Signature-256` with the webhook secret, in constant time. Answer `401` to a missing
    or wrong signature, before any JSON parsing.
 2. Check the kill switch ([#16]).
-3. Keep only `issues` with `labeled` and the label `autourgos:run`, and `issue_comment` with `created`. Answer `2XX` and
+3. Keep only `issues` with `labeled` and the label `autourgos/run`, and `issue_comment` with `created`. Answer `2XX` and
    drop every other event.
 4. Check that the repository is in `managed_repositories`.
 5. Deny the factory's own GitHub App and bot account.
 6. Authorize the sender.
 7. Enqueue the normalized intent, with the requester's login, the rule that allowed it and the delivery id. Answer
    `2XX`.
+
+**Labels.** The trigger label is `autourgos/run`. Every GitHub label that the factory defines or applies follows the
+form `autourgos/<name>`.
 
 **Who may start a run.** Any one of these rules grants access:
 
@@ -606,7 +609,7 @@ account rely on the static allow-list until their `role_name` values are confirm
 
 **Denied senders.** The ingress logs the denial and answers `2XX`. It posts nothing on the issue.
 
-**Issue templates.** Templates must not apply `autourgos:run`.
+**Issue templates.** Templates must not apply `autourgos/run`.
 
 **Schedules.** A schedule has no sender to check. The operator defines it in the Worker configuration.
 
@@ -759,7 +762,7 @@ From [ADR-0003]:
 
 1. Which `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators on a repository owned
    by a personal account. If they are not stable, read the `user.permissions` flags instead.
-2. Whether removing `autourgos:run` cancels the run ([#16], [#19]).
+2. Whether removing `autourgos/run` cancels the run ([#16], [#19]).
 3. How the command-line tool authenticates. This needs its own ADR.
 
 ### Undecided Issues
@@ -777,7 +780,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                                                        | [Command Allowlist](#command-allowlist)                           |
 | [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                                                       | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
 | [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                                          | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
-| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored. The stuck-run threshold. Whether removing `autourgos:run` cancels the run ([ADR-0003]).                                                                                                                           | [Operations](#10-operations)                                      |
+| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored. The stuck-run threshold. Whether removing `autourgos/run` cancels the run ([ADR-0003]).                                                                                                                           | [Operations](#10-operations)                                      |
 | [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                                                   | [Audit Trail](#audit-trail-and-retention)                         |
 | [#18] | Threshold values. What the uncertain band does at each gate. The pass mark of the plan gate. The content of each rubric.                                                                                                                                                                                                                                           | [Decision Gates](#decision-gates)                                 |
 | [#19] | Phase names and transitions. Whether the plan bound counts attempts in total or returns to the Architect. The number of remediation rounds. The path after a pull request review rejection. The clarification deadline. The outcome set of each gate. How a resume comment finds its run: the `run_id` digests the label's delivery id, and a comment has its own. | [Run Lifecycle](#6-run-lifecycle)                                 |
@@ -790,7 +793,6 @@ Every issue below is open. Its proposal is described in the sections above, and 
 ## References
 
 - Autourgos: issues [#3] to [#24] and the tracking issue [#25]; [ADR-0001], [ADR-0002], [ADR-0003]
-- [strands-factory], the project that inspired Autourgos
 - Cloudflare:
   - [Queues: batching and retries], [Queues: dead letter queues]
   - [Cron Triggers]
@@ -808,7 +810,6 @@ Every issue below is open. Its proposal is described in the sections above, and 
 - Rust standard library, at commit `701bd4f`: [Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]
 - Decision Model candidates, checked on 2026-12-02: [Jev on AI/ML API], [OpenAI API: decisions]
 
-[strands-factory]: https://github.com/strands-agents/devtools/tree/main/strands-factory
 [ADR-0001]: adr/0001-orchestrator-durable-object.md
 [ADR-0002]: adr/0002-agent-loop-in-control-plane.md
 [ADR-0003]: adr/0003-authorize-triggers-at-ingress.md
