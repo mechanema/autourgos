@@ -5,6 +5,8 @@
 
 An agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request.
 
+See the [documentation](docs/README.md) for the tutorials, guides, reference, explanations and design decisions.
+
 ## Features
 
 TODO
