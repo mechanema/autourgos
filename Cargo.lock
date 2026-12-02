@@ -167,6 +167,13 @@ version = "0.2.0"
 [[package]]
 name = "krixis-core"
 version = "0.2.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "similar-asserts",
+ "thiserror",
+]
 
 [[package]]
 name = "krixis-decider"

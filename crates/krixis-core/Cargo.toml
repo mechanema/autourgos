@@ -12,5 +12,21 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Serializes the run state, the events, the commands and the decision records, so that the run's Durable Object and
+# the local runner can store them.
+serde = { version = "1.0.229", features = ["derive"] }
+# Derives the error types.
+thiserror = "2.0.21"
+
+[dev-dependencies]
+# Property tests of the run state machine. 1.11.0 is the last release whose rust-version (1.85) the workspace meets.
+# No default features: the tests need neither the fork nor the timeout support.
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
+# JSON round trips of the serialized types.
+serde_json = "1.0.154"
+# Assertions that print a readable diff.
+similar-asserts = "2.0.0"
+
 [lints]
 workspace = true

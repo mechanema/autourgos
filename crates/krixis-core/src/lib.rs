@@ -6,4 +6,17 @@
 //! The run state machine is a pure function, `(state, event) -> (state, commands)`. It does no I/O
 //! and reads no clock: the run Durable Object passes the time and new identifiers in as inputs.
 //!
+//! - [`run`]: the run state machine of section 6 of the specification, "Run Lifecycle".
+//! - [`gate`]: the outcomes of the gates and checks, which `krixis-policy` returns.
+//! - [`decision`]: the decision record, which `krixis-decider` and `krixis-policy` build.
+//! - [`id`] and [`units`]: identifiers, costs and time.
+//!
 //! Target: Wasm (`wasm32-unknown-unknown`) and native.
+
+extern crate alloc;
+
+pub mod decision;
+pub mod gate;
+pub mod id;
+pub mod run;
+pub mod units;
