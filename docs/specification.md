@@ -293,78 +293,286 @@ Proposed in [#7] and [#15].
 
 ## 6. Run Lifecycle
 
-Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#18] and [#19].
+Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#16], [#18] and [#19].
+
+The run state machine is the pure function of the [Run Orchestrator](#run-orchestrator). This section gives its states,
+its transitions, the outcomes of each gate, its events and commands, and its limits. The agent loop ([#33]) runs inside
+these states. Each rule names its status. A value marked **proposed here** is a first default that waits for the
+maintainer's review.
+
+### Gaps Closed by #19
+
+| Gap                                      | Rule                                                                                                    | See                                         |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Short track                              | Triage picks a light or a full track. Both tracks write a plan, and the plan gate checks both.          | [Gate Outcomes](#gate-outcomes)             |
+| Plan attempts                            | The bound counts every plan, the first one included.                                                    | [Limits](#limits)                           |
+| Remediation loop                         | A bound on the returns to the Coder, then `Escalated`.                                                  | [Limits](#limits)                           |
+| After a pull request review gate failure | The fix goes through the hard gates, then straight back to the pull request review gate.                | [States](#states)                           |
+| Clarification                            | A deadline closes the run. Only the requester or a maintainer resumes it.                               | [Waiting for a Human](#waiting-for-a-human) |
+| Duration                                 | The time spent waiting for a human does not count, and neither does the time spent in `Suspended`.      | [Limits](#limits)                           |
+| Sterile loop                             | A patch equal to the patch of any earlier iteration, or an empty patch, stops the run.                  | [Limits](#limits)                           |
+| Outcomes                                 | One outcome set per gate.                                                                               | [Gate Outcomes](#gate-outcomes)             |
+| Budget metering                          | Check an estimate before each call, and charge the reported cost after it, in the run's Durable Object. | [Limits](#limits)                           |
 
 ### States
 
-The diagram is proposed here, from the gates of [#18] and the gaps listed in [#19]. Its phase names are placeholders:
-[#19] fixes the names and the transitions. Any phase can also move to `Escalated` when a limit is reached, and to
-`Paused` when the kill switch is on ([#16]).
+Proposed in [#19]. The glossary calls these states phases.
+
+| State           | Kind     | What happens                                                                                        |
+| --------------- | -------- | --------------------------------------------------------------------------------------------------- |
+| `Triage`        | Active   | The triage gate reads the intent, and the answers of the requester or a maintainer after a resume.  |
+| `AwaitingHuman` | Waiting  | The run asked a question on the issue, and waits for the requester or a maintainer.                 |
+| `Planning`      | Active   | The Architect writes `plan.json` for the track that triage picked.                                  |
+| `PlanGate`      | Active   | The plan gate checks the plan.                                                                      |
+| `Coding`        | Active   | The Coder changes the code in the sandbox. The iteration ends with a patch against the base commit. |
+| `HardGates`     | Active   | Format, lint, tests and secret scan in the sandbox, then the final diff gate on the patch.          |
+| `CriticReview`  | Active   | The Critic reviews the patch.                                                                       |
+| `PrReviewGate`  | Active   | The pull request review gate decides.                                                               |
+| `Publishing`    | Active   | The control plane stores the final patch in R2, then opens the pull request, ready or draft.        |
+| `Suspended`     | Waiting  | The kill switch is on. The run holds its next command and keeps the state it left.                  |
+| `Delivered`     | Terminal | The patch is stored and the pull request is open. A human decides whether to merge it.              |
+| `Escalated`     | Terminal | A human takes the run over. No pull request is opened.                                              |
+| `Closed`        | Terminal | The run ended without a pull request and without an escalation.                                     |
 
 ```mermaid
 stateDiagram-v2
     [*] --> Triage
-    Triage --> AwaitingHuman: clarification needed
-    Triage --> Planning
+    state "Active states" as Active {
+        Triage --> Planning: light or full
+        Planning --> PlanGate: plan written
+        PlanGate --> Planning: revise, attempts left
+        PlanGate --> Coding: pass
+        Coding --> HardGates: new patch
+        HardGates --> Coding: fail, rounds left
+        HardGates --> CriticReview: pass, no fix asked yet
+        HardGates --> PrReviewGate: pass, after a fix
+        CriticReview --> Coding: changes, rounds left
+        CriticReview --> PrReviewGate: approve
+        PrReviewGate --> Coding: fix, rounds left
+        PrReviewGate --> Publishing: ready or draft
+    }
+    Triage --> AwaitingHuman: clarify
+    Triage --> Closed: clarify, no GitHub writes yet
+    Triage --> Escalated: escalate
     AwaitingHuman --> Triage: requester or maintainer answers
-    AwaitingHuman --> Closed: no answer before the deadline
-    Planning --> PlanGate
-    PlanGate --> Coding: plan passes
-    PlanGate --> Planning: plan fails, attempts left
-    PlanGate --> Escalated: plan fails, no attempts left
-    Coding --> HardGates
-    HardGates --> Coding: a gate fails, rounds left
-    HardGates --> CriticReview: every gate passes
-    CriticReview --> Coding: changes asked
-    CriticReview --> PrReviewGate: approved
-    PrReviewGate --> PullRequestOpened: ready or draft
-    PrReviewGate --> Coding: fixable, rounds left
-    PrReviewGate --> Escalated: blocked
-    PullRequestOpened --> [*]
+    AwaitingHuman --> Closed: deadline passed, or label removed (proposed)
+    AwaitingHuman --> Suspended: deadline passed, kill switch on
+    PlanGate --> Escalated: escalate, or revise with no attempts left
+    Coding --> Escalated: sterile loop
+    HardGates --> Escalated: fail, no rounds left
+    CriticReview --> Escalated: changes, no rounds left
+    PrReviewGate --> Escalated: escalate, or fix with no rounds left
+    Publishing --> Delivered: patch stored, pull request opened
+    Active --> Escalated: budget, duration or command retries spent
+    Active --> Closed: label removed (proposed)
+    Active --> Suspended: kill switch on
+    Suspended --> Active: kill switch off
+    Suspended --> AwaitingHuman: kill switch off, new deadline
+    note right of Suspended: returns to the state it left
+    Delivered --> [*]
     Escalated --> [*]
     Closed --> [*]
 ```
 
-- The tool watchdog runs at each shell command of the Coder. It is a check inside `Coding`, not a phase ([#12]).
+- The edges that leave the `Active states` box apply to each active state: the budget, the duration and the retries of
+  a command ([Limits](#limits)), the kill switch ([Kill Switch](#kill-switch)), and the label removal
+  ([Removing the Label](#removing-the-label)).
+- The agents run their loop in `Planning` (the Architect), `Coding` (the Coder) and `CriticReview` (the Critic). One
+  step is one model call and the tool calls it asks for ([ADR-0002]).
+- The tool watchdog runs at each shell command of the Coder that the allowlist marks for review. It is a check inside
+  `Coding`, not a state ([#12]).
 - The hard gates include the final diff gate ([#10]).
-- [#19] proposes that a fix after a pull request review rejection goes through the hard gates, then straight back to the
-  pull request review gate, without the Critic.
-- `Escalated` hands the run to a human without opening a pull request.
+- After a pull request review gate failure, the fix goes through the hard gates, then straight back to the pull request
+  review gate ([#19]). Once the gate has returned `fix`, the Critic does not review the run again.
+- Proposed here: a run never goes back to `Planning` once `Coding` starts. A plan that proves wrong ends in `Escalated`,
+  so the plan attempts stay the only bound on planning.
+- In the first two phases of the [roadmap], Autourgos writes nothing to GitHub. There, `Publishing` only stores the
+  patch, and `Delivered` means that the patch is stored. A `clarify` outcome stores the question in R2, and the run
+  moves to `Closed`, because nobody could read a question that is not posted. From phase 3, `Publishing` also commits to
+  the fork and opens the pull request ([Git Flow](#git-flow)), and `clarify` posts the question and moves the run to
+  `AwaitingHuman`.
+- `Escalated` and `Closed` are recorded in the run index. Once GitHub writes are on, the run also posts a comment on the
+  issue that says why. This is proposed here.
+- A terminal state is final. To try again, an authorized person removes the label and applies it again, which starts a
+  new run.
+
+### Gate Outcomes
+
+Proposed in [#19]. Each gate and each check has its own outcome set. [Decision Gates](#decision-gates) gives the rules
+that pick an outcome ([#18]).
+
+| Gate or check            | Outcomes                               | Next state                                                                                                         |
+| ------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Triage gate              | `light`, `full`, `clarify`, `escalate` | `Planning` with the light or the full track, `AwaitingHuman`, `Escalated`.                                         |
+| Plan gate                | `pass`, `revise`, `escalate`           | `Coding`. `Planning` while plan attempts are left, `Escalated` after. `Escalated`.                                 |
+| Tool watchdog            | `allow`, `deny`                        | Stays in `Coding`. The command runs, or the Coder gets the denial as the tool result.                              |
+| Hard gates               | `pass`, `fail`                         | `CriticReview`, or `PrReviewGate` after a `fix`. `Coding` while rounds are left, `Escalated` after.                |
+| Critic                   | `approve`, `changes`                   | `PrReviewGate`. `Coding` while rounds are left, `Escalated` after.                                                 |
+| Pull request review gate | `ready`, `draft`, `fix`, `escalate`    | `Publishing`, for a ready or a draft pull request. `Coding` while rounds are left, `Escalated` after. `Escalated`. |
+
+- Every stop that a gate or a limit decides ends in `Escalated`, which hands the run to a human. No gate stops a run
+  silently.
+- **Short track.** `light` asks the Architect for a light plan: the same fields as a full plan
+  ([`plan.json`](#planjson)), with fewer steps. The plan gate checks it like a full plan. The track changes how much the
+  Architect writes, never the states the run goes through. A `security` intent, or a complexity answer at low
+  confidence, forces `full` ([#18]).
+- **Remediation choice.** The pull request review gate makes it: `fix` sends the run back to the Coder, `escalate` hands
+  it to a human. A choice at low confidence is `escalate` ([#18]). After a hard gate `fail` or a Critic `changes`, the
+  run goes back to the Coder with no Decision Model: the next step is fixed, and the remediation rounds bound it.
 
 ### Events and Commands
 
-Decided by [ADR-0001]. The exact types live in `autourgos-core`.
+Decided by [ADR-0001]. The names below are proposed here. The exact types live in `autourgos-core`.
 
-| Kind    | Examples                                                                                                                           |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Event   | A new intent from the queue. A comment that resumes a run. The result of a command. A timer that fired.                            |
-| Command | Call a model. Call a decider. Call the sandbox agent. Write an artifact to R2. Write to GitHub. Set a timer. Update the run index. |
+| Event            | From                                                                        | Effect                                                                                       |
+| ---------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `IntentReceived` | The queue consumer, after the ingress checks                                | Creates the run in `Triage`.                                                                 |
+| `HumanReplied`   | The queue consumer, from a `created` comment that the ingress allowed       | Resumes a run in `AwaitingHuman`. Ignored in every other state.                              |
+| `LabelRemoved`   | The queue consumer, from an `unlabeled` event, if the proposal is confirmed | Moves a run that is not terminal to `Closed`. See [Removing the Label](#removing-the-label). |
+| `ModelReplied`   | The result of `CallModel`                                                   | The next step of the agent, or the end of its turn. Charges the usage.                       |
+| `DecisionMade`   | The result of `CallDecider`                                                 | The outcome of a decision gate, with its decision record. Charges the usage.                 |
+| `SandboxReplied` | The result of `CallSandbox`                                                 | A tool result, a hard gate result or the patch. Charges the run time.                        |
+| `WriteDone`      | The result of `WriteArtifact` or `WriteGitHub`                              | The next command, for example the next GitHub write of `Publishing`.                         |
+| `CommandFailed`  | A command that returned an error or timed out                               | A retry after a delay, or `Escalated` when the retries run out.                              |
+| `TimerFired`     | A due row of the schedule table                                             | The clarification deadline, the duration limit, a retry, or a check of the kill switch.      |
+
+| Command                  | Does                                                                                   | Checked first                                              |
+| ------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `CallModel`              | One model call of the Architect, the Coder or the Critic.                              | Kill switch, budget.                                       |
+| `CallDecider`            | One call of a decision gate.                                                           | Kill switch, budget.                                       |
+| `CallSandbox`            | One tool call, one hard gate command, or the patch, through `autourgos-sandbox-agent`. | Budget. For a tool call, the policy checks ([#11], [#12]). |
+| `WriteArtifact`          | Write an artifact to R2 ([R2 Layout](#r2-layout)).                                     | None.                                                      |
+| `WriteGitHub`            | Post a comment, commit to the fork or open the pull request ([#14], [#15]).            | Kill switch, `managed_repositories`, daily write cap.      |
+| `SetTimer`, `ClearTimer` | Add or remove a row of the schedule table.                                             | None.                                                      |
+| `UpdateRunIndex`         | Write the run's row to the D1 run index, on each state change.                         | None.                                                      |
+
+- Each event carries an id, and the Durable Object drops an event it already applied. The id of a webhook event is its
+  delivery id ([ADR-0001]).
+- Each command carries an idempotency key ([ADR-0001]).
+- The Durable Object passes the current time in with each event, so the state machine reads no clock ([#21]).
 
 ### Waiting for a Human
 
-Decided by [ADR-0001] and [ADR-0003].
+The resume rules are decided by [ADR-0003], and the deadline by [ADR-0001]. The deadline value and the other rules are
+proposed here.
 
-- A run that waits for a human is in the `AwaitingHuman` phase.
-- A `created` comment resumes it when its author is the requester or a maintainer. A maintainer has the Maintain or
-  Admin role on the repository, or is on the static maintainer list.
+- A run that waits for a human is in the `AwaitingHuman` phase ([ADR-0001]). [ADR-0003] calls it a paused run.
+- A `created` comment resumes the run when its author is the requester or a maintainer. A maintainer has the Maintain or
+  Admin role on the repository, or is on the static maintainer list ([ADR-0003]).
 - The requester must still pass the rules that start a run. Edited comments are ignored. The comment reaches the agents
-  as untrusted input.
-- A deadline in the schedule table closes the run if nobody answers. Its value is open ([#19]).
+  as untrusted input ([ADR-0003]).
+- A deadline in the schedule table closes the run if nobody answers ([ADR-0001]). The run then moves to `Closed`.
+- Proposed here: the deadline is 7 days after the question. A week covers a weekend and a short absence.
+- Proposed here: only the triage gate asks a question. Its `clarify` outcome posts the question on the issue.
+- Proposed here: the run goes back to `Triage`, which reads the intent and every answer so far. Triage can ask again,
+  and each question gets a new deadline.
+- Proposed here: a comment that arrives while the run is in another state does not reach the agents.
+- The time spent in `AwaitingHuman` does not count toward the maximum duration ([#19]).
+- How a comment finds its run is open. See [Open Questions](#13-open-questions).
+
+### Kill Switch
+
+The check before each model or GitHub call is proposed in [#16]. The `Suspended` state and the rest of this section
+are proposed here.
+
+- Before `CallModel`, `CallDecider` and `WriteGitHub`, the run checks the kill switch ([#16]). When the switch is on,
+  the run holds the command and moves to `Suspended`.
+- A row of the schedule table checks the switch again at a fixed interval. When the switch is off, the run returns to
+  the state it left and sends the command it held. Where the switch is stored, and the interval, are open ([#16]).
+- Only the operator ends a suspension, by turning the switch off. A comment does not.
+- A run in `AwaitingHuman` sends nothing, so the switch leaves it there. If its deadline passes while the switch is on,
+  the run moves to `Suspended` instead of `Closed`, and returns to `AwaitingHuman` with a new deadline. The ingress
+  drops every comment while the switch is on ([Triggers and Authorization](#triggers-and-authorization)), so an answer
+  sent then never reached the run.
+- A run that reaches `Escalated` or `Closed` while the switch is on keeps its last comment until the switch is off.
 
 ### Limits
 
-| Limit              | Rule                                                                                                       | Status                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Budget             | The run's Durable Object counts the usage of each model call, and stops the run when the budget is spent.  | Decided ([ADR-0002])                                                      |
-| Budget metering    | Check an estimate before each LLM, Decision Model or container call. Charge the reported cost after it.    | Proposed ([#19])                                                          |
-| Duration           | A maximum duration per run. Time spent waiting for a human does not count.                                 | Proposed ([#19])                                                          |
-| Plan attempts      | A bounded number of plans, then escalate.                                                                  | Proposed ([#19]); the meaning of the bound is open                        |
-| Remediation rounds | A maximum number of rounds back to the Coder, then escalate.                                               | Proposed ([#19])                                                          |
-| Sterile loop       | Stop when a new diff has the same hash as any earlier iteration. This also catches an A, B, A oscillation. | Proposed ([#19]); the diff hashes live in the Durable Object ([ADR-0001]) |
-| Human wait         | A deadline closes the run.                                                                                 | Decided ([ADR-0001]); the value is open ([#19])                           |
+| Limit                  | Rule                                                                                                                                                   | Default               | Status                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ---------------------------------------------------------------------- |
+| Budget                 | The run's Durable Object counts the cost of each call, and escalates the run when the next call would pass the budget.                                 | Open                  | Decided ([ADR-0002]). Metering proposed in [#19].                      |
+| Duration               | Only the time spent in active states counts. When it reaches the maximum, the run escalates.                                                           | Open                  | Proposed in [#19].                                                     |
+| Plan attempts          | Every plan counts, the first one included. When the plan gate returns `revise` on the last attempt, the run escalates.                                 | 2, proposed here      | Proposed in [#19].                                                     |
+| Remediation rounds     | Every return to `Coding` counts: a hard gate `fail`, a Critic `changes` or a pull request review gate `fix`. When no round is left, the run escalates. | 3, proposed here      | Proposed in [#19].                                                     |
+| Sterile loop           | When a patch has the same hash as the patch of any earlier iteration, the run escalates.                                                               | None                  | Proposed in [#19]. The hashes live in the Durable Object ([ADR-0001]). |
+| Clarification deadline | When nobody answers in time, the run moves to `Closed`.                                                                                                | 7 days, proposed here | Decided ([ADR-0001]). The value is proposed here.                      |
+| Command retries        | A failed command is retried after a delay. When its retries run out, the run escalates.                                                                | Open                  | Retries decided ([ADR-0001]). The escalation is proposed here.         |
 
-Alarms can fire up to a minute late during maintenance or failover, so deadlines are not precise to the second
-([ADR-0001]).
+The budget, the maximum duration, the plan attempts and the remediation rounds come from `limits` in
+[`intent.json`](#intentjson). Where an issue-triggered intent gets them is open ([#20]).
+
+**Budget metering.** Proposed in [#19].
+
+- Before each `CallModel`, `CallDecider` or `CallSandbox`, the run's Durable Object adds an estimate of the call to the
+  cost spent so far. If the sum passes the budget, the run escalates without making the call.
+- The estimate is an upper bound: the prompt and the maximum output of a model call, the timeout of a sandbox command.
+- After the call, the Durable Object charges the usage that the call reports. A price table in the configuration turns
+  usage into cost. A sandbox call is charged for the time the command ran, at a rate set in the configuration.
+- A call that reports no usage is charged its estimate.
+- The cost spent is part of the run state, so it is stored with the state ([Run Orchestrator](#run-orchestrator)).
+- Where the loop reads the usage of each model call depends on the provider, and is open ([#33]).
+
+**Duration.** Proposed in [#19].
+
+- The Durable Object stores the active time used so far. When the run enters an active state, it adds a row to the
+  schedule table, due when the remaining time runs out. When the run enters `AwaitingHuman` or `Suspended`, it removes
+  the row and adds the time used.
+- [#19] excludes the time spent waiting for a human. `Suspended` counts as such a wait too: a run must not run out of
+  time because the operator stopped the factory.
+
+**Plan attempts.** The bound counts plans in total, not returns to the Architect, because `plan.json` and the R2 layout
+already number each plan from the first one. With 2, the Architect gets one revision.
+
+**Remediation rounds.** One counter covers the three ways back to the Coder, so a run that goes back and forth between
+two checks still stops.
+
+**Sterile loop.** Proposed in [#19].
+
+- After each `Coding` iteration, the Durable Object stores the SHA-256 hash of the patch against the base commit.
+- Any earlier iteration counts, not only the last one, so an A, B, A oscillation also stops the run.
+- Proposed here: the empty patch counts as an earlier iteration, so an iteration that changes nothing also stops the
+  run.
+
+**Timers.** Every timer is a row of the schedule table. An object has one alarm at a time
+([Durable Objects: alarms]), so the alarm is set to the earliest row ([ADR-0001]). An alarm usually runs within a few
+milliseconds of its time, but can be delayed by up to a minute during maintenance or failover
+([Durable Objects: `setAlarm`]). Deadlines are therefore not precise to the second. Alarms run at least once, and a
+failing alarm handler is retried up to 6 times, with a backoff that starts at 2 seconds ([Durable Objects: alarms]).
+The handler catches its own errors and sets a new alarm, so a run does not stop after these retries ([ADR-0001]).
+
+### Removing the Label
+
+Proposed here, for the maintainer to confirm. [ADR-0003] leaves this question to [#19] and [#16].
+
+**Proposal.** Removing `autourgos/run` from an issue cancels the issue's run.
+
+- GitHub sends an `issues` event with the `unlabeled` action. Its payload schema requires `issue`, `repository` and
+  `sender`, and makes `label` optional ([octokit `issues.unlabeled` schema]). The ingress drops an event without
+  `label`, or with another label.
+- The sender must pass the rules that start a run ([Triggers and Authorization](#triggers-and-authorization)). The
+  factory's own GitHub App and bot account are denied, as for every event.
+- A run in an active state or in `AwaitingHuman` moves to `Closed`. It makes no new model, Decision Model or sandbox
+  call. A command in flight finishes. The run charges the usage it reports, and drops the rest of its result.
+- A run in a terminal state ignores the event. The ingress drops every event while the kill switch is on, so a label
+  removed then does not cancel a `Suspended` run.
+
+**Why.**
+
+- The label is the switch people already use. Removing it stops one run, without the global kill switch.
+- It keeps one run per issue: to start again, a person removes the label, which cancels the old run, then applies it
+  again.
+- A cancel spends no budget and adds no text for the agents, so the right to start a run is enough to stop one.
+
+**Alternatives.**
+
+- Only the requester or a maintainer may cancel, as for a resume. A label removed by someone else then leaves the run
+  going, with no label on the issue.
+- Removing the label does nothing, and only the kill switch stops a run.
+
+**What it changes.** Step 3 of the ingress keeps only `labeled` events ([ADR-0003]). This rule needs a change to that
+step, so that the ingress also keeps `issues` events with `unlabeled` and the label `autourgos/run`. Like a resume
+comment, the event has its own delivery id, so it also needs the run lookup that is still open
+([Open Questions](#13-open-questions)).
 
 ## 7. Gates
 
@@ -751,7 +959,8 @@ From [ADR-0002]:
 
 1. If a hybrid design comes back: how a Rust Worker registers an outbound intercept. `workers-rs` has no API for it.
 2. Which LLM provider, and whether calls go through AI Gateway or straight to the provider.
-3. Where the loop reads the usage of each model call, and how usage converts to budget.
+3. Where the loop reads the usage of each model call ([#33]). [Limits](#limits) proposes when the run checks and
+   charges its budget, and a price table that turns usage into cost.
 4. How `autourgos-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
 5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
 6. Which existing harness, if any, would justify reopening the decision.
@@ -762,33 +971,34 @@ From [ADR-0003]:
 
 1. Which `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators on a repository owned
    by a personal account. If they are not stable, read the `user.permissions` flags instead.
-2. Whether removing `autourgos/run` cancels the run ([#16], [#19]).
+2. Whether removing `autourgos/run` cancels the run. [Removing the Label](#removing-the-label) proposes that it does,
+   for the maintainer to confirm ([#16], [#19]).
 3. How the command-line tool authenticates. This needs its own ADR.
 
 ### Undecided Issues
 
 Every issue below is open. Its proposal is described in the sections above, and is not decided yet.
 
-| Issue | Open points                                                                                                                                                                                                                                                                                                                                                        | Section                                                           |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                                                        | [Sandbox](#sandbox)                                               |
-| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                                                 | [Git Flow](#git-flow)                                             |
-| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                                                 | [Decision Providers](#decision-providers)                         |
-| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                                                       | [Hard Gates](#hard-gates)                                         |
-| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                                                   | [Final Diff Gate](#final-diff-gate)                               |
-| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                                             | [Forbidden Paths](#forbidden-paths)                               |
-| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                                                        | [Command Allowlist](#command-allowlist)                           |
-| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                                                       | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
-| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                                          | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
-| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored. The stuck-run threshold. Whether removing `autourgos/run` cancels the run ([ADR-0003]).                                                                                                                           | [Operations](#10-operations)                                      |
-| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                                                   | [Audit Trail](#audit-trail-and-retention)                         |
-| [#18] | Threshold values. What the uncertain band does at each gate. The pass mark of the plan gate. The content of each rubric.                                                                                                                                                                                                                                           | [Decision Gates](#decision-gates)                                 |
-| [#19] | Phase names and transitions. Whether the plan bound counts attempts in total or returns to the Architect. The number of remediation rounds. The path after a pull request review rejection. The clarification deadline. The outcome set of each gate. How a resume comment finds its run: the `run_id` digests the label's delivery id, and a comment has its own. | [Run Lifecycle](#6-run-lifecycle)                                 |
-| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                                                  | [`run_id`](#run_id)                                               |
-| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                                                   | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
-| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                                           | [Agent Context](#agent-context)                                   |
-| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `autourgos-decider` and `autourgos-sandbox-client`.                                                                                                                                                        | [Local Mode](#local-mode)                                         |
-| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                                                      | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
+| Issue | Open points                                                                                                                                                                                                                                                                                                                              | Section                                                           |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                              | [Sandbox](#sandbox)                                               |
+| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                       | [Git Flow](#git-flow)                                             |
+| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                       | [Decision Providers](#decision-providers)                         |
+| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                             | [Hard Gates](#hard-gates)                                         |
+| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                         | [Final Diff Gate](#final-diff-gate)                               |
+| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                   | [Forbidden Paths](#forbidden-paths)                               |
+| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                              | [Command Allowlist](#command-allowlist)                           |
+| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                             | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
+| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                                | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
+| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `autourgos/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
+| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                         | [Audit Trail](#audit-trail-and-retention)                         |
+| [#18] | Threshold values. What the uncertain band does at each gate. The pass mark of the plan gate. The content of each rubric.                                                                                                                                                                                                                 | [Decision Gates](#decision-gates)                                 |
+| [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                                | [Run Lifecycle](#6-run-lifecycle)                                 |
+| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                        | [`run_id`](#run_id)                                               |
+| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                         | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
+| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                 | [Agent Context](#agent-context)                                   |
+| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `autourgos-decider` and `autourgos-sandbox-client`.                                                                                                                              | [Local Mode](#local-mode)                                         |
+| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                            | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
 
 ## References
 
@@ -836,6 +1046,10 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [#23]: https://github.com/mechanema/autourgos/issues/23
 [#24]: https://github.com/mechanema/autourgos/issues/24
 [#25]: https://github.com/mechanema/autourgos/issues/25
+[#33]: https://github.com/mechanema/autourgos/issues/33
+[Durable Objects: alarms]: https://developers.cloudflare.com/durable-objects/api/alarms/
+[Durable Objects: `setAlarm`]: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#setalarm
+[octokit `issues.unlabeled` schema]: https://github.com/octokit/webhooks/blob/v7.6.1/payload-schemas/api.github.com/issues/unlabeled.schema.json
 [Queues: batching and retries]: https://developers.cloudflare.com/queues/configuration/batching-retries/
 [Queues: dead letter queues]: https://developers.cloudflare.com/queues/configuration/dead-letter-queues/
 [Cron Triggers]: https://developers.cloudflare.com/workers/configuration/cron-triggers/
