@@ -676,6 +676,17 @@ name = "krixis"
 version = "0.3.0"
 
 [[package]]
+name = "krixis-agent"
+version = "0.3.0"
+dependencies = [
+ "krixis-core",
+ "serde",
+ "serde_json",
+ "similar-asserts",
+ "thiserror",
+]
+
+[[package]]
 name = "krixis-core"
 version = "0.3.0"
 dependencies = [

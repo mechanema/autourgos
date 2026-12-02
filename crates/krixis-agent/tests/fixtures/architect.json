@@ -1,0 +1,84 @@
+[
+  {
+    "id": "msg_01ArchitectExplore",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "",
+        "signature": "EuYBCkQIBRgCIkBhcmNoaXRlY3QtZml4dHVyZS1zaWduYXR1cmU"
+      },
+      {
+        "type": "text",
+        "text": "I will read the manifest and list the sources first."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01ArchitectRead",
+        "name": "read_file",
+        "input": {
+          "path": "Cargo.toml"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01ArchitectList",
+        "name": "run_command",
+        "input": {
+          "argv": ["ls", "src"]
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 1830,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 412,
+      "service_tier": "standard"
+    }
+  },
+  {
+    "id": "msg_01ArchitectPlan",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01ArchitectSubmit",
+        "name": "submit_plan",
+        "input": {
+          "summary": "Add a greet function to the library, with a unit test.",
+          "steps": [
+            {
+              "description": "Add greet(name) to src/lib.rs, returning \"Hello, name!\".",
+              "files": ["src/lib.rs"]
+            }
+          ],
+          "files": ["src/lib.rs"],
+          "tests": ["A unit test of greet in src/lib.rs."],
+          "acceptance": ["cargo test passes."]
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 402,
+      "cache_creation_input_tokens": 1900,
+      "cache_read_input_tokens": 0,
+      "cache_creation": {
+        "ephemeral_5m_input_tokens": 1900,
+        "ephemeral_1h_input_tokens": 0
+      },
+      "output_tokens": 655,
+      "service_tier": "standard"
+    }
+  }
+]
