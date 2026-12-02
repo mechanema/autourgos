@@ -1,0 +1,55 @@
+# Autourgos Documentation
+
+Autourgos is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. This
+documentation follows the [Diátaxis framework](https://diataxis.fr/), which organizes content by what you need right
+now.
+
+Autourgos requires a Rust toolchain (1.85 or later, for the 2024 edition) to build it. The factory itself is not built
+yet: today the `autourgos` binary only prints its name and version. The [specification](specification.md) describes the
+target design, and the [roadmap](roadmap.md) orders the work.
+
+## Where to Start
+
+| I want to...                      | Go to                       |
+| --------------------------------- | --------------------------- |
+| Learn Autourgos from scratch      | [Tutorials](tutorials/)     |
+| Accomplish a specific task        | [How-to Guides](how-to/)    |
+| Look up commands, fields or rules | [Reference](reference/)     |
+| Understand how and why it works   | [Explanation](explanation/) |
+
+## Tutorials
+
+Step-by-step lessons for learning Autourgos.
+
+- [Build and run Autourgos](tutorials/getting-started.md) ← start here
+
+## How-to Guides
+
+Task-oriented guides for specific goals.
+
+- [Check your changes before a pull request](how-to/check-your-changes.md)
+
+## Reference
+
+Complete technical descriptions.
+
+- [Command-line interface](reference/cli.md)
+- [Specification](specification.md)
+
+## Explanation
+
+Concepts, architecture, and design decisions.
+
+- [Architecture](explanation/architecture.md)
+- [Roadmap](roadmap.md)
+
+## Architecture Decision Records
+
+- [Index of the records](adr/README.md)
+- [ADR-0001: Host the Orchestrator in a Rust Durable Object](adr/0001-orchestrator-durable-object.md)
+- [ADR-0002: Run the Agent Loop in the Control Plane and Keep LLM Keys Out of the Sandbox](adr/0002-agent-loop-in-control-plane.md)
+- [ADR-0003: Authorize Triggers at Ingress](adr/0003-authorize-triggers-at-ingress.md)
+
+---
+
+*Documentation structured with [Diátaxis](https://diataxis.fr/)*
