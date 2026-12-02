@@ -14,3 +14,26 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# Every dependency builds for wasm32-unknown-unknown: no async runtime, no TLS, no HTTP client.
+# The transport of the fallback decider is a trait, so the Worker brings its own HTTP call.
+[dependencies]
+# Serialization of the rubric, the context and the decision record.
+serde = { version = "1.0.229", features = ["derive"] }
+# Model replies, the JSON Schema of the fallback decider and the canonical JSON of the cache key.
+serde_json = "1.0.154"
+# SHA-256 of the cache key. 0.11.0 is the last release whose minimum Rust version (1.85) matches
+# the workspace: 0.11.1 and later need 1.88.
+sha2 = { version = "0.11.0", default-features = false }
+# Error types.
+thiserror = "2.0.21"
+# Spans and events of the fallback decider.
+tracing = "0.1.44"
+
+[dev-dependencies]
+# Runs the futures of the deciders in tests, without an async runtime.
+pollster = "1.0.3"
+# Property tests of the canonical JSON and the cache key.
+proptest = "1.11.0"
+# Assertions with a diff.
+similar-asserts = "2.0.0"
