@@ -4,32 +4,32 @@ version = 4
 
 [[package]]
 name = "krixis"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-decider"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-ingress"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-policy"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-sandbox-agent"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-sandbox-client"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "krixis-worker"
-version = "0.1.0"
+version = "0.2.0"
