@@ -9,7 +9,7 @@ authors:
     family-names: Lamirault
     email: nicolas.lamirault@gmail.com
 abstract: >-
-  TODO: project description
+  An agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request.
 keywords:
   - rust
 license: Apache-2.0
