@@ -1,0 +1,77 @@
+[
+  {
+    "id": "msg_01CriticDiff",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CriticShowDiff",
+        "name": "show_diff",
+        "input": {}
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 1720,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 52
+    }
+  },
+  {
+    "id": "msg_01CriticChanges",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CriticReviewFirst",
+        "name": "submit_review",
+        "input": {
+          "outcome": "changes",
+          "comments": "The plan asks for a unit test of greet, and the patch has none. Add it."
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 240,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 1720,
+      "output_tokens": 96
+    }
+  },
+  {
+    "id": "msg_01CriticApprove",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CriticReviewSecond",
+        "name": "submit_review",
+        "input": {
+          "outcome": "approve",
+          "comments": "greet has its unit test. The patch is ready."
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 310,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 1960,
+      "output_tokens": 61
+    }
+  }
+]

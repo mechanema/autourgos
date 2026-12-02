@@ -9,7 +9,7 @@ DIR = $(shell pwd)
 
 # The crates that docs/specification.md, section 4 "Workspace", targets at Wasm, alone or with native.
 WASM_TARGET = wasm32-unknown-unknown
-WASM_CRATES = krixis-core krixis-policy krixis-decider krixis-sandbox-client krixis-ingress krixis-worker
+WASM_CRATES = krixis-core krixis-policy krixis-decider krixis-agent krixis-sandbox-client krixis-ingress krixis-worker
 
 # Colors for terminal output
 NO_COLOR=\033[0m

@@ -1,0 +1,133 @@
+[
+  {
+    "id": "msg_01CoderWrite",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CoderWriteLib",
+        "name": "write_file",
+        "input": {
+          "path": "src/lib.rs",
+          "content": "pub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 2210,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 301
+    }
+  },
+  {
+    "id": "msg_01CoderTest",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "Now I run the tests."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01CoderCargoTest",
+        "name": "run_command",
+        "input": {
+          "argv": ["cargo", "test", "--offline"]
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 260,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2210,
+      "output_tokens": 88
+    }
+  },
+  {
+    "id": "msg_01CoderFinish",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CoderFinishFirst",
+        "name": "finish_coding",
+        "input": {
+          "summary": "Added greet to src/lib.rs. cargo test passes."
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 150,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2470,
+      "output_tokens": 40
+    }
+  },
+  {
+    "id": "msg_01CoderFix",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CoderWriteTest",
+        "name": "write_file",
+        "input": {
+          "path": "src/lib.rs",
+          "content": "pub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn greets_by_name() {\n        assert_eq!(super::greet(\"Ada\"), \"Hello, Ada!\");\n    }\n}\n"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 190,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2510,
+      "output_tokens": 230
+    }
+  },
+  {
+    "id": "msg_01CoderFinishAgain",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01CoderFinishSecond",
+        "name": "finish_coding",
+        "input": {
+          "summary": "Added the unit test of greet."
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 120,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2740,
+      "output_tokens": 35
+    }
+  }
+]
