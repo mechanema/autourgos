@@ -15,7 +15,7 @@ request is not built yet. This tutorial gets your machine ready for the work tha
 
 ## Prerequisites
 
-- A Rust toolchain, 1.85 or later, for the 2024 edition.
+- A Rust toolchain, 1.91 or later: workers-rs 0.9.0 needs it.
 - Git, Make and Bash. The Makefile runs its recipes with Bash.
 - Estimated time: 10 minutes.
 
@@ -94,7 +94,7 @@ toolchain that Krixis accepts.
 ## Troubleshooting
 
 **Problem**: The build fails because the Rust toolchain is too old.
-**Solution**: Check your version with `rustc --version`. Krixis needs 1.85 or later. If you installed Rust with
+**Solution**: Check your version with `rustc --version`. Krixis needs 1.91 or later. If you installed Rust with
 rustup, update it with `rustup update stable`.
 
 **Problem**: `make` prints the list of targets and builds nothing.

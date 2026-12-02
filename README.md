@@ -13,7 +13,7 @@ TODO
 
 ## Development
 
-Krixis is a Rust binary. It needs a stable Rust toolchain (1.85 or later, for the 2024 edition) and
+Krixis is a Rust binary. It needs a stable Rust toolchain (1.91 or later, which workers-rs 0.9.0 needs) and
 [prek](https://prek.j178.dev/) for the Git hooks.
 
 ```bash

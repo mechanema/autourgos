@@ -234,10 +234,10 @@ impl Driver {
             set[usize::from(choice) % set.len()]
         };
         // Alarms run late, never early, but a timer that fires early must not break the run either.
-        if choice % 4 == 0 {
-            if let Some(due) = self.run.as_ref().and_then(|run| run.timer(timer)) {
-                self.now = self.now.max(due);
-            }
+        if choice.is_multiple_of(4)
+            && let Some(due) = self.run.as_ref().and_then(|run| run.timer(timer))
+        {
+            self.now = self.now.max(due);
         }
         Event::TimerFired { timer }
     }
@@ -283,7 +283,7 @@ fn agent_step(agent: Agent, choice: u8) -> AgentStep {
         // The end of turn of another agent.
         return AgentStep::PlanWritten;
     }
-    if choice % 4 == 0 {
+    if choice.is_multiple_of(4) {
         let policies = [
             PolicyVerdict::Allow,
             PolicyVerdict::Review,
@@ -300,7 +300,7 @@ fn agent_step(agent: Agent, choice: u8) -> AgentStep {
     match agent {
         Agent::Architect => AgentStep::PlanWritten,
         Agent::Coder => AgentStep::CodeWritten,
-        Agent::Critic if choice % 3 == 0 => AgentStep::Reviewed(CriticOutcome::Changes),
+        Agent::Critic if choice.is_multiple_of(3) => AgentStep::Reviewed(CriticOutcome::Changes),
         Agent::Critic => AgentStep::Reviewed(CriticOutcome::Approve),
     }
 }
@@ -369,7 +369,7 @@ fn verdict(request: &DeciderRequest, choice: u8) -> Verdict {
 fn sandbox_reply(request: &SandboxRequest, choice: u8) -> SandboxReply {
     match request {
         SandboxRequest::Tool { .. } => SandboxReply::Tool,
-        SandboxRequest::HardGate(_) if choice % 8 == 0 => {
+        SandboxRequest::HardGate(_) if choice.is_multiple_of(8) => {
             SandboxReply::HardGate(HardGateOutcome::Fail)
         }
         SandboxRequest::HardGate(_) => SandboxReply::HardGate(HardGateOutcome::Pass),
@@ -379,7 +379,7 @@ fn sandbox_reply(request: &SandboxRequest, choice: u8) -> SandboxReply {
                 0 => PatchHash::EMPTY,
                 seed => patch_hash(seed),
             },
-            final_diff: if choice % 11 == 0 {
+            final_diff: if choice.is_multiple_of(11) {
                 HardGateOutcome::Fail
             } else {
                 HardGateOutcome::Pass
