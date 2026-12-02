@@ -1,6 +1,6 @@
 # How-to Guides
 
-How-to guides are **task-oriented**: they show you how to accomplish specific goals with Autourgos. They assume you
+How-to guides are **task-oriented**: they show you how to accomplish specific goals with Krixis. They assume you
 already know the basics from the [tutorial](../tutorials/getting-started.md).
 
 ## Available Guides

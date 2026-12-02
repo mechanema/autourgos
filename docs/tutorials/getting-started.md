@@ -1,16 +1,16 @@
-# Tutorial: Build and Run Autourgos
+# Tutorial: Build and Run Krixis
 
 ## What You'll Learn
 
-- Get the Autourgos source code.
-- Build the `autourgos` binary.
+- Get the Krixis source code.
+- Build the `krixis` binary.
 - Run the binary and its tests.
 
 ## What You'll Build
 
-A local build of the `autourgos` command-line tool, with its tests passing.
+A local build of the `krixis` command-line tool, with its tests passing.
 
-Autourgos is at its start. The binary only prints its name and version: the factory that turns an intent into a pull
+Krixis is at its start. The binary only prints its name and version: the factory that turns an intent into a pull
 request is not built yet. This tutorial gets your machine ready for the work that follows.
 
 ## Prerequisites
@@ -21,38 +21,38 @@ request is not built yet. This tutorial gets your machine ready for the work tha
 
 ## Step 1: Get the Source Code
 
-Clone the repository and enter it:
+Clone the repository into a `krixis` directory and enter it:
 
 ```shell
-git clone https://github.com/mechanema/autourgos.git
-cd autourgos
+git clone https://github.com/mechanema/autourgos.git krixis
+cd krixis
 ```
 
 Every command of this tutorial runs from this directory.
 
 ## Step 2: Build the Binary
 
-Build Autourgos with the Makefile:
+Build Krixis with the Makefile:
 
 ```shell
 make build
 ```
 
 The `build` target runs `cargo build --workspace`. Cargo compiles every crate of the workspace and writes the
-`autourgos` binary to `target/debug/autourgos`. The build ends with a line that starts with `Finished`.
+`krixis` binary to `target/debug/krixis`. The build ends with a line that starts with `Finished`.
 
 ## Step 3: Run the Binary
 
 Run the binary you just built:
 
 ```shell
-./target/debug/autourgos
+./target/debug/krixis
 ```
 
 You should see its name and version:
 
 ```text
-autourgos 0.1.0
+krixis 0.1.0
 ```
 
 The version comes from `Cargo.toml`, so yours can be newer. The binary reads no argument yet: it prints the same line
@@ -80,21 +80,21 @@ The time on the last line changes from one run to the next.
 
 ## What You've Accomplished
 
-You built Autourgos from source, ran the binary and saw its tests pass. You have a clone that builds, and a Rust
-toolchain that Autourgos accepts.
+You built Krixis from source, ran the binary and saw its tests pass. You have a clone that builds, and a Rust
+toolchain that Krixis accepts.
 
 ## Next Steps
 
 - [Check your changes before a pull request](../how-to/check-your-changes.md), to contribute.
 - [Command-line interface](../reference/cli.md), for what the command does today and what is planned.
-- [Architecture](../explanation/architecture.md), to understand what Autourgos will become.
-- The first tutorial that turns an intent into a patch needs the local runner, `autourgos run --local`. It does not
+- [Architecture](../explanation/architecture.md), to understand what Krixis will become.
+- The first tutorial that turns an intent into a patch needs the local runner, `krixis run --local`. It does not
   exist yet. [#23] tracks it.
 
 ## Troubleshooting
 
 **Problem**: The build fails because the Rust toolchain is too old.
-**Solution**: Check your version with `rustc --version`. Autourgos needs 1.85 or later. If you installed Rust with
+**Solution**: Check your version with `rustc --version`. Krixis needs 1.85 or later. If you installed Rust with
 rustup, update it with `rustup update stable`.
 
 **Problem**: `make` prints the list of targets and builds nothing.

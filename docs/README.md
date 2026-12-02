@@ -1,27 +1,27 @@
-# Autourgos Documentation
+# Krixis Documentation
 
-Autourgos is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. This
+Krixis is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. This
 documentation follows the [Diátaxis framework](https://diataxis.fr/), which organizes content by what you need right
 now.
 
-Autourgos requires a Rust toolchain (1.85 or later, for the 2024 edition) to build it. The factory itself is not built
-yet: today the `autourgos` binary only prints its name and version. The [specification](specification.md) describes the
+Krixis requires a Rust toolchain (1.85 or later, for the 2024 edition) to build it. The factory itself is not built
+yet: today the `krixis` binary only prints its name and version. The [specification](specification.md) describes the
 target design, and the [roadmap](roadmap.md) orders the work.
 
 ## Where to Start
 
 | I want to...                      | Go to                       |
 | --------------------------------- | --------------------------- |
-| Learn Autourgos from scratch      | [Tutorials](tutorials/)     |
+| Learn Krixis from scratch         | [Tutorials](tutorials/)     |
 | Accomplish a specific task        | [How-to Guides](how-to/)    |
 | Look up commands, fields or rules | [Reference](reference/)     |
 | Understand how and why it works   | [Explanation](explanation/) |
 
 ## Tutorials
 
-Step-by-step lessons for learning Autourgos.
+Step-by-step lessons for learning Krixis.
 
-- [Build and run Autourgos](tutorials/getting-started.md) ← start here
+- [Build and run Krixis](tutorials/getting-started.md) ← start here
 
 ## How-to Guides
 

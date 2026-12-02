@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
 # SPDX-License-Identifier: Apache-2.0
 
-BANNER = A U T O U R G O S
+BANNER = K R I X I S
 
 SHELL = /bin/bash -o pipefail
 
@@ -9,7 +9,7 @@ DIR = $(shell pwd)
 
 # The crates that docs/specification.md, section 4 "Workspace", targets at Wasm, alone or with native.
 WASM_TARGET = wasm32-unknown-unknown
-WASM_CRATES = autourgos-core autourgos-policy autourgos-decider autourgos-sandbox-client autourgos-ingress autourgos-worker
+WASM_CRATES = krixis-core krixis-policy krixis-decider krixis-sandbox-client krixis-ingress krixis-worker
 
 # Colors for terminal output
 NO_COLOR=\033[0m
@@ -88,9 +88,9 @@ fmt: ## Format the code
 	@cargo fmt --all
 
 .PHONY: run
-run: ## Run the autourgos binary (pass arguments with ARGS="...")
+run: ## Run the krixis binary (pass arguments with ARGS="...")
 	@echo -e "$(INFO)$(INFO_COLOR)[Run] Processing $(NO_COLOR)"
-	@cargo run --package autourgos -- $(ARGS)
+	@cargo run --package krixis -- $(ARGS)
 
 ##@ Quality
 

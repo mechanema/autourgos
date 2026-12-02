@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-This folder holds the Architecture Decision Records (ADRs) of Autourgos. Each record states one architecture decision:
+This folder holds the Architecture Decision Records (ADRs) of Krixis. Each record states one architecture decision:
 its context, the options considered with their pros and cons, the decision, its consequences and the sources it relies
 on. Records are numbered in order, and their status shows whether a decision is proposed or accepted.
 

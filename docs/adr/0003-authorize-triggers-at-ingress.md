@@ -12,7 +12,7 @@ spdx-license: Apache-2.0
 
 ## Context
 
-Autourgos turns an intent into a verified pull request. A GitHub issue is the main source of intents. Each run spends
+Krixis turns an intent into a verified pull request. A GitHub issue is the main source of intents. Each run spends
 budget (LLM, Decision Model and container time) and feeds the issue text to the agents.
 
 The draft specification mentions "Auth/RBAC" but sets no rule. On a public repository anyone can open an issue or post a
@@ -29,7 +29,7 @@ strands-factory authorizes every caller at ingress, outside the agent:
   Nothing the model runs can read or edit the allow-lists.
 - It reads GitHub mentions by polling notifications, every five minutes by default, not through webhooks.
 
-Autourgos receives GitHub webhooks in a Worker. These facts shape the choice:
+Krixis receives GitHub webhooks in a Worker. These facts shape the choice:
 
 - GitHub signs each delivery with an HMAC hex digest of the payload, keyed with the webhook secret, in the
   `X-Hub-Signature-256` header. The value starts with `sha256=`. GitHub asks for a constant-time comparison. The
@@ -68,10 +68,10 @@ machine (#19).
 
 1. **Trust GitHub roles alone.** A label starts the run. The ingress checks the signature and the label name, and relies
    on GitHub to let only triage and above apply labels.
-2. **Comment command with allow-lists.** A comment such as `/autourgos run`, or a mention of the bot, starts the run.
+2. **Comment command with allow-lists.** A comment such as `/krixis run`, or a mention of the bot, starts the run.
    The ingress authorizes the comment author with the strands-factory chain: static allow-list, people directory,
    organization membership.
-3. **Label trigger, sender checked at ingress.** A label (`autourgos/run`) starts the run. The ingress verifies the
+3. **Label trigger, sender checked at ingress.** A label (`krixis/run`) starts the run. The ingress verifies the
    signature, then authorizes the sender of the label event: static allow-list, then the repository role read from the
    GitHub API. A comment from the requester or a maintainer resumes a paused run. The ingress is its own Worker, and
    only it holds the lists.
@@ -156,8 +156,8 @@ The ingress Worker handles each GitHub delivery in this order. An error at any s
 1. Read the raw body as bytes. Verify `X-Hub-Signature-256` with the webhook secret, compared in constant time. Answer
    `401` to a missing or wrong signature, before any JSON parsing. Ignore the SHA-1 header.
 2. Check the kill switch (#16).
-3. Keep only the events Autourgos uses, from `X-GitHub-Event` and `action`: `issues` with `labeled` and the label
-   `autourgos/run`, and `issue_comment` with `created`. Answer `2XX` and drop every other event.
+3. Keep only the events Krixis uses, from `X-GitHub-Event` and `action`: `issues` with `labeled` and the label
+   `krixis/run`, and `issue_comment` with `created`. Answer `2XX` and drop every other event.
 4. Check that the repository is in `managed_repositories` (#14).
 5. Deny when the sender is the factory's own GitHub App or bot account. The factory's GitHub client can apply labels and
    post comments, so an injected agent must never be able to start or resume a run.
@@ -186,9 +186,9 @@ the requester must still pass the rules that start a run, so a person who lost a
 anyone else do not resume the run. Edited comments are ignored, so accepted text cannot change afterwards. The comment
 body reaches the agents as untrusted input, like the issue body.
 
-**Where the lists live.** The ingress runs as its own Worker, `autourgos-ingress`. A Durable Object's `env` holds the
+**Where the lists live.** The ingress runs as its own Worker, `krixis-ingress`. A Durable Object's `env` holds the
 bindings of the Worker that defines it. An ingress inside the orchestrator Worker would give the run code the same
-bindings. Only `autourgos-ingress` binds:
+bindings. Only `krixis-ingress` binds:
 
 - the webhook secret, as a Worker secret;
 - the static allow-list and maintainer list, in its Worker configuration;
@@ -219,7 +219,7 @@ denial costs no GitHub write and tells a stranger nothing.
    from the factory's App (#15).
 6. **Organization membership** is not a rule. The static allow-list and the repository role are enough.
 7. **Denied senders** get no reaction and no comment.
-8. **Issue templates** must not apply `autourgos/run`, even though the sender check covers them.
+8. **Issue templates** must not apply `krixis/run`, even though the sender check covers them.
 
 ### Follow-ups
 
@@ -228,11 +228,11 @@ These questions had no proposed default, or need a fact checked before implement
 1. **Role values:** confirm the `role_name` strings GitHub returns for Triage, Write and Maintain, and for collaborators
    on a repository owned by a personal account. If they are not stable, read the `user.permissions` flags instead, with
    a missing flag counted as false.
-2. **Label removal:** whether removing `autourgos/run` cancels the run belongs to the run state machine (#19) and the
+2. **Label removal:** whether removing `krixis/run` cancels the run belongs to the run state machine (#19) and the
    kill switch (#16).
 3. **Command surface:** how the CLI authenticates needs its own ADR.
 
-Amended on 2026-12-02: the trigger label is `autourgos/run`, and every factory label follows `autourgos/<name>`.
+Amended on 2026-12-02: the trigger label is `krixis/run`, and every factory label follows `krixis/<name>`.
 
 ## Consequences
 
@@ -247,8 +247,8 @@ Amended on 2026-12-02: the trigger label is `autourgos/run`, and every factory l
 
 ### Negative
 
-- ❌ A second Worker to build and deploy. The workspace table of #3 puts the ingress in `autourgos-worker`; #3 must split
-  it out as `autourgos-ingress`.
+- ❌ A second Worker to build and deploy. The workspace table of #3 puts the ingress in `krixis-worker`; #3 must split
+  it out as `krixis-ingress`.
 - ❌ Each trigger costs one GitHub API call. When GitHub fails, new runs are denied.
 - ❌ The ingress holds a GitHub credential and a store, which need rotation and backups.
 - ❌ Repositories owned by a personal account depend on the static allow-list for now.
@@ -261,7 +261,7 @@ Amended on 2026-12-02: the trigger label is `autourgos/run`, and every factory l
 
 ## References
 
-- Autourgos issues: [#3](https://github.com/mechanema/autourgos/issues/3), [#4](https://github.com/mechanema/autourgos/issues/4),
+- Krixis issues: [#3](https://github.com/mechanema/autourgos/issues/3), [#4](https://github.com/mechanema/autourgos/issues/4),
   [#5](https://github.com/mechanema/autourgos/issues/5), [#13](https://github.com/mechanema/autourgos/issues/13),
   [#14](https://github.com/mechanema/autourgos/issues/14), [#15](https://github.com/mechanema/autourgos/issues/15),
   [#16](https://github.com/mechanema/autourgos/issues/16), [#19](https://github.com/mechanema/autourgos/issues/19),

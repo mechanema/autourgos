@@ -1,11 +1,11 @@
 # Tutorials
 
-Tutorials are **learning-oriented**: they teach you Autourgos through guided, hands-on practice. If you are new to
-Autourgos, start here.
+Tutorials are **learning-oriented**: they teach you Krixis through guided, hands-on practice. If you are new to
+Krixis, start here.
 
 ## Available Tutorials
 
-- [Build and run Autourgos](getting-started.md)
+- [Build and run Krixis](getting-started.md)
 
 ## What's a Tutorial?
 

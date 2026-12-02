@@ -3,33 +3,33 @@
 version = 4
 
 [[package]]
-name = "autourgos"
+name = "krixis"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-core"
+name = "krixis-core"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-decider"
+name = "krixis-decider"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-ingress"
+name = "krixis-ingress"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-policy"
+name = "krixis-policy"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-sandbox-agent"
+name = "krixis-sandbox-agent"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-sandbox-client"
+name = "krixis-sandbox-client"
 version = "0.1.0"
 
 [[package]]
-name = "autourgos-worker"
+name = "krixis-worker"
 version = "0.1.0"

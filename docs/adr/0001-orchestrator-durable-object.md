@@ -12,7 +12,7 @@ spdx-license: Apache-2.0
 
 ## Context
 
-Autourgos is an agentic software factory written in Rust on the Cloudflare developer platform, inspired by
+Krixis is an agentic software factory written in Rust on the Cloudflare developer platform, inspired by
 [strands-factory]. It turns an intent (a GitHub issue, a schedule, a command) into a verified pull request reviewed by a
 human. Each intent becomes a *run*: a state machine that moves through phases, calls models and a sandbox, waits for
 humans, and can last hours or days.
@@ -54,7 +54,7 @@ two places, and the two can disagree after a failure.
 2. **Thin TypeScript Workflow over Rust.** A TypeScript `WorkflowEntrypoint` whose steps call the Rust Worker through a
    service binding. The run logic stays in Rust. Workflows provide retries, waits and the dashboard.
 3. **One Rust Durable Object per run.** The Durable Object named by the `run_id` is the single source of truth for the
-   run. A pure state machine in `autourgos-core` decides each transition. The Durable Object persists the state, executes
+   run. A pure state machine in `krixis-core` decides each transition. The Durable Object persists the state, executes
    the commands and feeds their results back as events.
 
 ## Pros and Cons
@@ -68,7 +68,7 @@ two places, and the two can disagree after a failure.
 
 **Cons:**
 
-- ❌ The orchestrator is not in Rust. The run logic and the rules of `autourgos-policy` are rewritten in another
+- ❌ The orchestrator is not in Rust. The run logic and the rules of `krixis-policy` are rewritten in another
   language, or called across a language boundary.
 - ❌ The state of a run lives in two places: the Workflow instance and the Durable Object.
 - ❌ Two languages, two toolchains and two test suites.
@@ -113,7 +113,7 @@ We will write the orchestrator in Rust and host it in one Durable Object per `ru
 
 - The Durable Object is the single source of truth for a run: phase, counters, budget and diff hashes. It also holds
   the per-run lock and meters the budget ([#19]).
-- The state machine is a pure function in `autourgos-core`: `(state, event) -> (state, commands)`. It does no I/O and
+- The state machine is a pure function in `krixis-core`: `(state, event) -> (state, commands)`. It does no I/O and
   reads no clock. The Durable Object passes the current time and new identifiers in as inputs ([#21]).
 - Every event, from `fetch` or from `alarm()`, goes through the same loop:
     1. Load the state from SQLite. Drop the event if its id was already applied.
@@ -156,7 +156,7 @@ We will write the orchestrator in Rust and host it in one Durable Object per `ru
 
 ### Positive
 
-- ✅ Autourgos stays in Rust end to end, on `workers-rs` APIs that exist today.
+- ✅ Krixis stays in Rust end to end, on `workers-rs` APIs that exist today.
 - ✅ A run has one source of truth. Lock, budget and transitions live in the same object.
 - ✅ The state machine is tested natively and reused by the local runner ([#23]).
 - ✅ A move to Workflows stays possible: option 2 today, or a Rust Workflows API if [cloudflare/workers-rs#918] lands.
@@ -183,8 +183,8 @@ We will write the orchestrator in Rust and host it in one Durable Object per `ru
 
 ## References
 
-- Autourgos issues: [#3], [#6], [#13], [#19], [#20], [#21], [#23] and the tracking issue [#25]
-- [strands-factory], the project that inspired Autourgos
+- Krixis issues: [#3], [#6], [#13], [#19], [#20], [#21], [#23] and the tracking issue [#25]
+- [strands-factory], the project that inspired Krixis
 - `workers-rs`:
   - [Release v0.9.0](https://github.com/cloudflare/workers-rs/releases/tag/v0.9.0)
   - [`durable.rs` at v0.9.0](https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/durable.rs) and
