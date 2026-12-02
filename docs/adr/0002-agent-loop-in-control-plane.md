@@ -1,6 +1,6 @@
 ---
 adr: 0002
-status: 📝 Proposed
+status: ✅ Accepted
 deciders: Nicolas Lamirault
 consulted:
 informed:
@@ -179,10 +179,10 @@ writes, and any of them can read the credential. Section 7 of the draft already 
 
 ## Decision
 
-This ADR is a proposal. The maintainer decides.
+Accepted by the maintainer on 2026-12-02.
 
-The recommended option is **option 1: the agent loop runs in the run's Durable Object, for the Architect, the Coder and
-the Critic**. The Sandbox runs tools and holds no credential.
+The decision is **option 1: the agent loop runs in the run's Durable Object, for the Architect, the Coder and the
+Critic**. The Sandbox runs tools and holds no credential.
 
 Three facts decide it:
 
@@ -215,10 +215,10 @@ reopen option 3, with these conditions:
 | --------------------------------------- | ---------------------------------------------------------------------------------------- | -------------- |
 | LLM provider keys                       | The run's Durable Object, from Workers Secrets or Secrets Store, or stored in AI Gateway | No             |
 | AI Gateway token, if AI Gateway is used | The run's Durable Object                                                                 | No             |
-| Decision Model keys                     | The control plane (section 7 of the draft, [#8])                                         | No             |
+| Decision Model keys                     | The control plane ([#8])                                                                 | No             |
 | GitHub App key and run tokens           | The control plane ([#7], [#15])                                                          | No             |
 
-**Open questions:**
+**Open questions.** They do not change the decision; the issues named in each one answer them.
 
 1. If option 3 comes back: how a Rust Worker registers an outbound intercept. workers-rs v0.9.0 has no API for it. A
    `wasm-bindgen` binding, a TypeScript part or a change in workers-rs are the candidates. None is checked yet.
@@ -249,7 +249,7 @@ reopen option 3, with these conditions:
 
 - ↔️ The specification ([#3]) replaces sections 2 and 7 of the draft. In its new outline, section 4 (LLM access) says
   that the Sandbox runs tools, not the harness. Section 5 (trust boundaries and credentials) lists no credential for the
-  Sandbox. Section 13 (open questions) keeps the open questions above until the maintainer decides.
+  Sandbox. Section 13 (open questions) keeps the open questions above until they are answered.
 - ↔️ The git side of the same question stays in [#7]: the Sandbox returns a patch, and the control plane commits.
 - ↔️ If the loop logic lives in a crate that builds for Wasm and native, the local mode ([#23]) can reuse it.
 
