@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/mechanema/autourgos/compare/autourgos-v0.1.0...autourgos-v0.2.0) (2026-12-02)
+
+
+### 🚀 Features
+
+* **workspace:** split the binary crate into the autourgos-* crates ([#42](https://github.com/mechanema/autourgos/issues/42)) ([12fb606](https://github.com/mechanema/autourgos/commit/12fb6067d2fd1acf194dbd6d0b3b5b6f07413498)), closes [#39](https://github.com/mechanema/autourgos/issues/39)
+
+
+### 📚 Documentation
+
+* add the Diátaxis documentation structure ([#37](https://github.com/mechanema/autourgos/issues/37)) ([8ffa974](https://github.com/mechanema/autourgos/commit/8ffa974c039e7c1e320fe6f1b0b8b053100055b3))
+* **spec:** bootstrap the Autourgos specification ([#32](https://github.com/mechanema/autourgos/issues/32)) ([89c4a21](https://github.com/mechanema/autourgos/commit/89c4a21e2a46c2c333d7128034482fe80b7a0e8c))
+* **spec:** define the gate decision rules ([#38](https://github.com/mechanema/autourgos/issues/38)) ([dd76b40](https://github.com/mechanema/autourgos/commit/dd76b40d1af7d7443704050bf9f0149f07ce9ee2)), closes [#18](https://github.com/mechanema/autourgos/issues/18)
+* **spec:** write the run state machine ([#36](https://github.com/mechanema/autourgos/issues/36)) ([1276158](https://github.com/mechanema/autourgos/commit/12761588b54a227a443d482c2e83e0d9548fca8e)), closes [#19](https://github.com/mechanema/autourgos/issues/19)
+
 ## 0.1.0 (2026-12-02)
 
 
