@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.0](https://github.com/mechanema/autourgos/compare/krixis-v0.2.0...krixis-v0.3.0) (2026-12-02)
+
+
+### 🚀 Features
+
+* **core:** implement the run state machine ([#48](https://github.com/mechanema/autourgos/issues/48)) ([acff41e](https://github.com/mechanema/autourgos/commit/acff41e69fc696bb7d0fc13b5e4413e7912b00a3)), closes [#40](https://github.com/mechanema/autourgos/issues/40)
+* **decider:** add the Decider trait with mock and fallback deciders ([#47](https://github.com/mechanema/autourgos/issues/47)) ([0e0ad26](https://github.com/mechanema/autourgos/commit/0e0ad26c71c629de585b8b6e2d5a75e229f7a594)), closes [#8](https://github.com/mechanema/autourgos/issues/8)
+* **sandbox:** drive a Cloudflare Container through the sandbox agent ([#49](https://github.com/mechanema/autourgos/issues/49)) ([5aeaa62](https://github.com/mechanema/autourgos/commit/5aeaa62eb10e16888058036bdda2181538f7931c)), closes [#6](https://github.com/mechanema/autourgos/issues/6)
+* **website:** add the Krixis website and logo files ([#45](https://github.com/mechanema/autourgos/issues/45)) ([9d43964](https://github.com/mechanema/autourgos/commit/9d439647c6308f057cdf417383a4f9e29fd6adde))
+
+
+### 🐛 Bug Fixes
+
+* **core:** parse a patch hash with as_chunks ([#56](https://github.com/mechanema/autourgos/issues/56)) ([315d942](https://github.com/mechanema/autourgos/commit/315d942b6fb2be8c30a772d8fe9e7fa8862b1697))
+* **workspace:** declare Rust 1.91, the minimum workers-rs 0.9.0 needs ([#54](https://github.com/mechanema/autourgos/issues/54)) ([67debf0](https://github.com/mechanema/autourgos/commit/67debf0e559511f8a5a3d48c4328c0d001966f56))
+
+
+### 📚 Documentation
+
+* record the agent loop decisions and refresh the roadmap ([#53](https://github.com/mechanema/autourgos/issues/53)) ([6451e65](https://github.com/mechanema/autourgos/commit/6451e65c06ae34a0182f582d5fe5b0889de8bf88))
+
 ## [0.2.0](https://github.com/mechanema/autourgos/compare/krixis-v0.1.0...krixis-v0.2.0) (2026-12-02)
 
 

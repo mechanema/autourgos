@@ -673,11 +673,11 @@ dependencies = [
 
 [[package]]
 name = "krixis"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "krixis-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "serde",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "krixis-decider"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pollster",
  "proptest",
@@ -702,15 +702,15 @@ dependencies = [
 
 [[package]]
 name = "krixis-ingress"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "krixis-policy"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "krixis-sandbox-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "krixis-sandbox-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "http-body-util",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "krixis-worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "krixis-sandbox-client",
  "serde",
