@@ -44,15 +44,20 @@ command again until every hook passes.
 
 ### 3. Check the Rust Code
 
-Check the format, run Clippy with warnings as errors, then run the tests:
+Check the format, run Clippy with warnings as errors, run the tests, then check the Wasm crates:
 
 ```shell
 make lint
 make test
+make wasm-check
 ```
 
-`make lint` runs `cargo fmt --all -- --check`, then `cargo clippy --all-targets --all-features -- -D warnings`. If the
-format check fails, run `make fmt` to format the code, then run `make lint` again.
+`make lint` runs `cargo fmt --all -- --check`, then
+`cargo clippy --workspace --all-targets --all-features -- -D warnings`. If the format check fails, run `make fmt` to
+format the code, then run `make lint` again.
+
+`make wasm-check` runs `cargo check --target wasm32-unknown-unknown` on the crates that the specification targets at
+Wasm. It needs the target: install it once with `rustup target add wasm32-unknown-unknown`.
 
 ### 4. Verify It Works
 
@@ -61,9 +66,11 @@ Every command above ends without an error:
 - `prek run` shows `Passed` or `Skipped` for each hook. A hook is skipped when none of your files matches it.
 - `make lint` prints no diff and no Clippy warning.
 - `make test` ends with `test result: ok.` for each test target.
+- `make wasm-check` ends with a line that starts with `Finished`.
 
 CI runs these checks on the pull request. The Prek workflow runs every hook on all files, except the three Rust hooks:
-`cargo-fmt`, `cargo-clippy` and `cargo-audit`. The Rust CI workflow runs the format check, Clippy and the tests.
+`cargo-fmt`, `cargo-clippy` and `cargo-audit`. The Rust CI workflow runs the format check, Clippy, the tests and the
+Wasm check.
 
 ## Troubleshooting
 

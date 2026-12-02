@@ -30,9 +30,10 @@ jobs:
       with:
         persist-credentials: false
 
+    # The wasm32-unknown-unknown target serves the Wasm check of the Worker crates.
     - name: Install Rust toolchain
       run: |
-        rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
         rustup default stable
         rustc --version
         cargo --version
@@ -44,7 +45,11 @@ jobs:
       run: cargo fmt --all -- --check
 
     - name: Run Clippy
-      run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
     - name: Run tests
-      run: cargo test --locked --all-features
+      run: cargo test --locked --workspace --all-features
+
+    # The Makefile holds the list of the Wasm crates, from docs/specification.md section 4 "Workspace".
+    - name: Check the Wasm crates
+      run: make wasm-check

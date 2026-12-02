@@ -45,7 +45,7 @@ autourgos 0.1.0
 ### See Also
 
 - [Build and run Autourgos](../tutorials/getting-started.md): build the binary and run it.
-- [`tests/cli.rs`](../../tests/cli.rs): the test that checks this output.
+- [`crates/autourgos/tests/cli.rs`](../../crates/autourgos/tests/cli.rs): the test that checks this output.
 
 ---
 
