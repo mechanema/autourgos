@@ -12,5 +12,63 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["server"]
+# The HTTP server and its binary. Without it, the crate holds only the wire protocol, which
+# krixis-sandbox-client builds for wasm32-unknown-unknown.
+server = [
+  "dep:axum",
+  "dep:cap-std",
+  "dep:rustix",
+  "dep:tokio",
+  "dep:tracing",
+  "dep:tracing-subscriber",
+]
+
+[[bin]]
+name = "krixis-sandbox-agent"
+path = "src/main.rs"
+required-features = ["server"]
+
+[dependencies]
+# Wire protocol: file content that is not UTF-8 travels as base64.
+base64 = "0.23.1"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+
+# Server only.
+axum = { version = "0.8.9", optional = true, default-features = false, features = [
+  "http1",
+  "json",
+  "query",
+  "tokio",
+] }
+# Opens files below the workspace directory only, symlinks included (openat2 RESOLVE_BENEATH on Linux).
+cap-std = { version = "4.0.3", optional = true }
+# Kills the process group of a command, without unsafe code.
+rustix = { version = "1.1.6", optional = true, features = ["process"] }
+tokio = { version = "1.54.1", optional = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tracing = { version = "0.1.44", optional = true }
+tracing-subscriber = { version = "0.3.23", optional = true, default-features = false, features = [
+  "fmt",
+  "std",
+] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+serde_json = "1.0.154"
+similar-asserts = "2.0.0"
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+
 [lints]
 workspace = true

@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+//
+// Local development only: run `npx wrangler@4.170.0 dev` in this directory, with a running
+// Docker-compatible engine. Checked against the configuration schema of wrangler 4.170.0, the
+// version that website/package.json pins. Do not deploy from it.
+{
+  "name": "krixis-worker",
+  // worker-build writes the JavaScript shim and the Wasm module to ./build.
+  "main": "build/index.js",
+  // The latest date that the workerd runtime of the pinned wrangler supports (1.20261129.1).
+  "compatibility_date": "2026-11-29",
+  "build": {
+    "command": "cargo install --quiet --locked worker-build@0.9.0 && worker-build --release"
+  },
+  // Not public: no workers.dev URL and no preview URLs, both set explicitly.
+  // No routes and no custom domain either.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Turns on POST /dev/runs/<run_id>/sandbox/smoke. See src/lib.rs.
+  "vars": {
+    "KRIXIS_DEV_ROUTES": "enabled"
+  },
+  // The default scheduling policy: workers-rs v0.9.0 cannot pass an image to start(), which the
+  // durable_object policy needs. The image builds from the root of the repository.
+  "containers": [
+    {
+      "class_name": "RunObject",
+      "image": "../krixis-sandbox-agent/Dockerfile",
+      "image_build_context": "../..",
+      "max_instances": 10
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RUN",
+        "class_name": "RunObject"
+      }
+    ]
+  },
+  "exports": {
+    "RunObject": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

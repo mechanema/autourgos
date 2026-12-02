@@ -1,0 +1,493 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The HTTP protocol between `krixis-sandbox-client` and `krixis-sandbox-agent`.
+//!
+//! Requests and responses are JSON, except the patch that [`DIFF`] returns as raw bytes. Every
+//! error is an [`ErrorBody`].
+//!
+//! A command runs as a job, so that each step of the run's Durable Object fits in one alarm:
+//!
+//! 1. [`EXEC`] starts the job under an id that the caller chooses, its idempotency key. When a job
+//!    with this id already exists, the agent returns it and starts nothing.
+//! 2. The caller asks for the job with [`job_path`], and may wait for its end up to `wait_ms`
+//!    milliseconds per request.
+//! 3. A job that runs past its timeout is killed, with every process of its process group.
+//!
+//! Each agent process has a boot id. When it changes, the container restarted: its jobs, its
+//! workspace and its diff baseline are gone.
+//!
+//! This module builds for `wasm32-unknown-unknown`: it depends on `serde` and `base64` only.
+
+use core::fmt;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+
+/// `GET`: whether the agent is up, with its version and boot id.
+pub const HEALTH: &str = "/v1/health";
+/// `POST` an [`ExecRequest`]: start a job, or return the job that already has this id.
+pub const EXEC: &str = "/v1/exec";
+/// The prefix of the job paths. See [`job_path`].
+pub const JOBS: &str = "/v1/jobs";
+/// `POST` a [`ReadRequest`]: read a file of the workspace.
+pub const READ: &str = "/v1/files/read";
+/// `POST` a [`WriteRequest`]: write a file of the workspace.
+pub const WRITE: &str = "/v1/files/write";
+/// `POST`, no body: record the workspace as the baseline of [`DIFF`].
+pub const BASELINE: &str = "/v1/diff/baseline";
+/// `POST` a [`DiffRequest`]: the binary-safe patch from the baseline to the workspace, as raw
+/// bytes.
+pub const DIFF: &str = "/v1/diff";
+/// The content type of the patch that [`DIFF`] returns.
+pub const PATCH_CONTENT_TYPE: &str = "text/x-diff";
+/// The query parameter of [`job_path`] that sets how long the request waits for the job to end.
+pub const WAIT_MS: &str = "wait_ms";
+
+/// The path of one job: `GET` returns its status, `DELETE` kills it and forgets it.
+pub fn job_path(job_id: &JobId) -> String {
+    format!("{JOBS}/{job_id}")
+}
+
+/// The longest job id, in bytes.
+pub const JOB_ID_MAX_LEN: usize = 128;
+
+/// The id of a job, chosen by the caller: 1 to 128 ASCII letters, digits, `-` or `_`.
+///
+/// It is the idempotency key of the command that started the job, and a segment of a URL path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct JobId(String);
+
+impl JobId {
+    /// Checks and wraps a job id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidJobId`] when the id is empty, longer than [`JOB_ID_MAX_LEN`], or holds a
+    /// character other than an ASCII letter, a digit, `-` or `_`.
+    pub fn new(id: impl Into<String>) -> Result<Self, InvalidJobId> {
+        let id = id.into();
+        let valid_chars = id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if id.is_empty() || id.len() > JOB_ID_MAX_LEN || !valid_chars {
+            return Err(InvalidJobId(id));
+        }
+        Ok(Self(id))
+    }
+
+    /// The id as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for JobId {
+    type Error = InvalidJobId;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        Self::new(id)
+    }
+}
+
+impl From<JobId> for String {
+    fn from(id: JobId) -> Self {
+        id.0
+    }
+}
+
+/// A job id that [`JobId::new`] refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid job id {0:?}: expected 1 to 128 ASCII letters, digits, '-' or '_'")]
+pub struct InvalidJobId(pub String);
+
+/// Bytes that travel in JSON: UTF-8 text as is, anything else as base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "encoding", content = "data", rename_all = "snake_case")]
+pub enum Content {
+    /// Valid UTF-8 text.
+    Utf8(String),
+    /// Any bytes, base64-encoded with the standard alphabet and padding.
+    Base64(String),
+}
+
+impl Content {
+    /// Wraps bytes: as text when they are valid UTF-8, as base64 otherwise.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Utf8(text),
+            Err(err) => Self::Base64(BASE64.encode(err.into_bytes())),
+        }
+    }
+
+    /// Wraps text.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Utf8(text.into())
+    }
+
+    /// The bytes this content holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContentError`] when base64 data does not decode.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ContentError> {
+        match self {
+            Self::Utf8(text) => Ok(text.clone().into_bytes()),
+            Self::Base64(data) => BASE64.decode(data).map_err(ContentError),
+        }
+    }
+}
+
+/// Base64 data that did not decode.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid base64 content: {0}")]
+pub struct ContentError(#[source] pub base64::DecodeError);
+
+/// The answer of [`HEALTH`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthResponse {
+    /// The version of `krixis-sandbox-agent`.
+    pub version: String,
+    /// The boot id of this agent process.
+    pub boot_id: String,
+}
+
+/// The body of [`EXEC`]: one command, run as a job.
+///
+/// Two requests are the same job when every field but `wait_ms` is equal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    /// The id of the job, chosen by the caller.
+    pub job_id: JobId,
+    /// The program and its arguments. The program is looked up in `PATH`. No shell runs unless
+    /// the argv names one.
+    pub argv: Vec<String>,
+    /// The working directory, relative to the workspace. `None` is the workspace itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// How long the job may run, in milliseconds. Then its process group is killed.
+    pub timeout_ms: u64,
+    /// How many bytes of standard output the agent keeps. `None` is the agent default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_limit: Option<u64>,
+    /// How many bytes of standard error the agent keeps. `None` is the agent default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_limit: Option<u64>,
+    /// How long this request waits for the job to end, in milliseconds. The agent caps it.
+    #[serde(default)]
+    pub wait_ms: u64,
+}
+
+/// The status of a job, from [`EXEC`] and from [`job_path`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStatus {
+    /// The id of the job.
+    pub job_id: JobId,
+    /// The boot id of the agent that runs the job.
+    pub boot_id: String,
+    /// How long the job ran, or has run so far, in milliseconds.
+    pub elapsed_ms: u64,
+    /// Whether the job still runs, and how it ended.
+    pub state: JobState,
+}
+
+impl JobStatus {
+    /// Whether the job ended.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.state, JobState::Finished { .. })
+    }
+}
+
+/// Whether a job still runs, and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobState {
+    /// The job runs.
+    Running,
+    /// The job ended. Its output is final.
+    Finished {
+        /// Why the job ended.
+        end: JobEnd,
+        /// What the job wrote to its standard output.
+        stdout: Output,
+        /// What the job wrote to its standard error.
+        stderr: Output,
+    },
+}
+
+/// Why a job ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum JobEnd {
+    /// The process exited with this code.
+    Exited {
+        /// The exit code.
+        code: i32,
+    },
+    /// A signal that the agent did not send ended the process.
+    Signaled {
+        /// The signal number.
+        signal: i32,
+    },
+    /// The job ran past its timeout, and the agent killed its process group.
+    TimedOut,
+    /// A `DELETE` on the job killed its process group.
+    Killed,
+    /// The agent lost track of the process.
+    Failed {
+        /// What went wrong.
+        message: String,
+    },
+}
+
+/// The output of a job on one stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Output {
+    /// The first bytes of the stream, up to its limit.
+    pub content: Content,
+    /// Whether the stream had more bytes than its limit.
+    pub truncated: bool,
+    /// How many bytes the job wrote to the stream.
+    pub total_bytes: u64,
+}
+
+/// The body of [`READ`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRequest {
+    /// The file, relative to the workspace.
+    pub path: String,
+    /// How many bytes to return at most. `None` is the agent default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// The answer of [`READ`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadResponse {
+    /// The real path that was read, relative to the workspace, after symbolic links.
+    pub path: String,
+    /// The size of the file, in bytes.
+    pub size: u64,
+    /// Whether the file has more bytes than `content`.
+    pub truncated: bool,
+    /// The first bytes of the file.
+    pub content: Content,
+}
+
+/// The body of [`WRITE`]. Missing parent directories are created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteRequest {
+    /// The file, relative to the workspace.
+    pub path: String,
+    /// The new content of the file.
+    pub content: Content,
+}
+
+/// The answer of [`WRITE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteResponse {
+    /// The real path that was written, relative to the workspace, after symbolic links.
+    pub path: String,
+    /// How many bytes were written.
+    pub bytes_written: u64,
+}
+
+/// The answer of [`BASELINE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineResponse {
+    /// The boot id of the agent that holds the baseline.
+    pub boot_id: String,
+    /// The Git tree id of the baseline.
+    pub tree: String,
+}
+
+/// The body of [`DIFF`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffRequest {
+    /// The largest patch to return, in bytes. A larger patch is an error. `None` is the agent
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// The body of every error answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// What kind of error.
+    pub code: ErrorCode,
+    /// A message for humans and logs.
+    pub message: String,
+    /// The boot id of the agent that answered.
+    pub boot_id: String,
+}
+
+/// The kind of an error, and its HTTP status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The request is malformed or a field is out of range. HTTP 400.
+    InvalidRequest,
+    /// The path is empty, absolute, holds a `..` segment or a NUL byte. HTTP 400.
+    InvalidPath,
+    /// The path leads outside the workspace, through a symbolic link. HTTP 403.
+    OutsideWorkspace,
+    /// The file or directory does not exist, or is not of the expected type. HTTP 404.
+    NotFound,
+    /// No job has this id: it never existed, was deleted, or the agent restarted. HTTP 404.
+    JobNotFound,
+    /// A job with this id exists with a different request. HTTP 409.
+    JobConflict,
+    /// [`BASELINE`] was not called since the agent started. HTTP 409.
+    NoBaseline,
+    /// The request body is too large. HTTP 413.
+    PayloadTooLarge,
+    /// The patch is larger than `max_bytes`. HTTP 413.
+    PatchTooLarge,
+    /// The program could not start. HTTP 422.
+    SpawnFailed,
+    /// Too many jobs run, or too many are kept. HTTP 429.
+    TooManyJobs,
+    /// Git failed to compute the baseline or the patch. HTTP 500.
+    DiffFailed,
+    /// A file system error. HTTP 500.
+    Io,
+}
+
+impl ErrorCode {
+    /// The HTTP status of the error.
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::InvalidRequest | Self::InvalidPath => 400,
+            Self::OutsideWorkspace => 403,
+            Self::NotFound | Self::JobNotFound => 404,
+            Self::JobConflict | Self::NoBaseline => 409,
+            Self::PayloadTooLarge | Self::PatchTooLarge => 413,
+            Self::SpawnFailed => 422,
+            Self::TooManyJobs => 429,
+            Self::DiffFailed | Self::Io => 500,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use similar_asserts::assert_eq;
+
+    use super::{
+        Content, ErrorCode, ExecRequest, JOB_ID_MAX_LEN, JobEnd, JobId, JobState, JobStatus,
+        Output, job_path,
+    };
+
+    #[test]
+    fn job_id_accepts_letters_digits_dash_and_underscore() {
+        let id = JobId::new("run-42_step-7").expect("should accept a valid job id");
+
+        assert_eq!(id.as_str(), "run-42_step-7");
+        assert_eq!(job_path(&id), "/v1/jobs/run-42_step-7");
+    }
+
+    #[test]
+    fn job_id_refuses_empty_long_and_path_like_ids() {
+        let too_long = "a".repeat(JOB_ID_MAX_LEN + 1);
+        for id in ["", "..", "a/b", "a b", "é", too_long.as_str()] {
+            assert!(JobId::new(id).is_err(), "should refuse job id {id:?}");
+        }
+    }
+
+    #[test]
+    fn job_id_is_checked_when_deserialized() {
+        let result = serde_json::from_value::<JobId>(json!("../etc"));
+
+        assert!(result.is_err(), "should refuse an invalid job id in JSON");
+    }
+
+    #[test]
+    fn content_keeps_text_as_utf8_and_other_bytes_as_base64() {
+        let text = Content::from_bytes(b"hello\n".to_vec());
+        let binary = Content::from_bytes(vec![0xff, 0x00, 0x01]);
+
+        assert_eq!(text, Content::Utf8("hello\n".to_owned()));
+        assert_eq!(binary, Content::Base64("/wAB".to_owned()));
+        assert_eq!(
+            binary.to_bytes().expect("should decode base64"),
+            vec![0xff, 0x00, 0x01]
+        );
+    }
+
+    #[test]
+    fn content_refuses_invalid_base64() {
+        let content = Content::Base64("not base64!".to_owned());
+
+        assert!(content.to_bytes().is_err(), "should refuse invalid base64");
+    }
+
+    #[test]
+    fn content_serializes_with_its_encoding() {
+        let value = serde_json::to_value(Content::text("hi")).expect("should serialize");
+
+        assert_eq!(value, json!({"encoding": "utf8", "data": "hi"}));
+    }
+
+    #[test]
+    fn exec_request_defaults_its_optional_fields() {
+        let request: ExecRequest = serde_json::from_value(json!({
+            "job_id": "j1",
+            "argv": ["true"],
+            "timeout_ms": 1000,
+        }))
+        .expect("should deserialize a minimal exec request");
+
+        assert_eq!(request.cwd, None);
+        assert_eq!(request.stdout_limit, None);
+        assert_eq!(request.wait_ms, 0);
+    }
+
+    #[test]
+    fn job_status_round_trips_through_json() {
+        let status = JobStatus {
+            job_id: JobId::new("j1").expect("should accept job id"),
+            boot_id: "boot".to_owned(),
+            elapsed_ms: 12,
+            state: JobState::Finished {
+                end: JobEnd::Exited { code: 3 },
+                stdout: Output {
+                    content: Content::text("out"),
+                    truncated: false,
+                    total_bytes: 3,
+                },
+                stderr: Output {
+                    content: Content::text(""),
+                    truncated: false,
+                    total_bytes: 0,
+                },
+            },
+        };
+
+        let value = serde_json::to_value(&status).expect("should serialize");
+        let back: JobStatus = serde_json::from_value(value.clone()).expect("should deserialize");
+
+        assert_eq!(back, status);
+        assert_eq!(value["state"]["kind"], json!("finished"));
+        assert_eq!(
+            value["state"]["end"],
+            json!({"reason": "exited", "code": 3})
+        );
+    }
+
+    #[test]
+    fn error_codes_map_to_http_statuses() {
+        assert_eq!(ErrorCode::InvalidPath.status(), 400);
+        assert_eq!(ErrorCode::OutsideWorkspace.status(), 403);
+        assert_eq!(ErrorCode::JobNotFound.status(), 404);
+        assert_eq!(ErrorCode::TooManyJobs.status(), 429);
+    }
+}
