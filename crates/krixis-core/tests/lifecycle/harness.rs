@@ -6,7 +6,7 @@
 use core::num::NonZeroU32;
 
 use krixis_core::decision::{
-    DecisionRecord, PrReviewVerdict, ProviderRef, RubricRef, TriageVerdict, Verdict,
+    DecisionRecord, PrReviewVerdict, ProviderRef, RubricRef, RubricVersion, TriageVerdict, Verdict,
 };
 use krixis_core::gate::{
     CriticOutcome, HardGate, HardGateOutcome, PlanOutcome, PrReviewOutcome, TriageOutcome,
@@ -57,7 +57,7 @@ pub(crate) fn record(verdict: Verdict) -> DecisionRecord {
         seq: 1,
         rubric: RubricRef {
             id: "rubric".to_owned(),
-            version: 1,
+            version: RubricVersion::new(NonZeroU32::MIN),
         },
         provider: ProviderRef {
             name: "mock".to_owned(),

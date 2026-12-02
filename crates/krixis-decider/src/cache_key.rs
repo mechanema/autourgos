@@ -6,12 +6,12 @@
 use alloc::string::String;
 use core::fmt;
 
+use krixis_core::decision::ProviderRef;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::canonical::{CanonicalJsonError, to_canonical_json};
 use crate::context::Context;
-use crate::record::Provider;
 use crate::rubric::Rubric;
 
 /// The length of a cache key: a SHA-256 hash in hexadecimal.
@@ -35,7 +35,7 @@ pub struct CacheKey(String);
 
 #[derive(Serialize)]
 struct KeyInput<'input> {
-    provider: &'input Provider,
+    provider: &'input ProviderRef,
     rubric: &'input Rubric,
     context: &'input Context,
 }
@@ -50,7 +50,7 @@ impl CacheKey {
     /// provider and the context only hold strings, booleans and small integers, so this does not
     /// happen with the types of this crate.
     pub fn compute(
-        provider: &Provider,
+        provider: &ProviderRef,
         rubric: &Rubric,
         context: &Context,
     ) -> Result<Self, CanonicalJsonError> {
@@ -107,6 +107,7 @@ impl fmt::Display for CacheKey {
 
 #[cfg(test)]
 mod tests {
+    use krixis_core::decision::{ProviderRef, RubricVersion};
     use proptest::prelude::{any, proptest};
     use serde_json::json;
     use similar_asserts::assert_eq;
@@ -114,8 +115,7 @@ mod tests {
     use super::CacheKey;
     use crate::canonical::to_canonical_json;
     use crate::context::Context;
-    use crate::record::Provider;
-    use crate::rubric::{Rubric, RubricVersion};
+    use crate::rubric::Rubric;
 
     fn rubric() -> Rubric {
         serde_json::from_value(json!({
@@ -127,15 +127,15 @@ mod tests {
         .expect("rubric should deserialize")
     }
 
-    fn provider() -> Provider {
-        Provider::new("mock", "mock", "1")
+    fn provider() -> ProviderRef {
+        ProviderRef::new("mock", "mock", "1")
     }
 
     fn context() -> Context {
         Context::new().with_section("command", "cargo test")
     }
 
-    fn key(provider: &Provider, rubric: &Rubric, context: &Context) -> CacheKey {
+    fn key(provider: &ProviderRef, rubric: &Rubric, context: &Context) -> CacheKey {
         CacheKey::compute(provider, rubric, context).expect("cache key should compute")
     }
 
@@ -174,9 +174,9 @@ mod tests {
         let base = key(&provider(), &rubric(), &context());
 
         for other in [
-            Provider::new("fallback", "mock", "1"),
-            Provider::new("mock", "other", "1"),
-            Provider::new("mock", "mock", "2"),
+            ProviderRef::new("fallback", "mock", "1"),
+            ProviderRef::new("mock", "other", "1"),
+            ProviderRef::new("mock", "mock", "2"),
         ] {
             assert_ne!(
                 key(&other, &rubric(), &context()),

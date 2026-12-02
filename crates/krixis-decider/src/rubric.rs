@@ -4,82 +4,32 @@
 //! The rubric of a decision gate, as the build compiles it to JSON (`docs/specification.md`,
 //! section 7, "Rubrics").
 //!
-//! Provisional: these types move to `krixis-core` with [`DecisionRecord`](crate::DecisionRecord)
-//! once #40 merges. The build validates a rubric as a whole: unique ids, the questions each gate
-//! needs, the pass mark (#21). These types only check what each field holds on its own.
+//! The gate, the version and the kind of each question are the types of `krixis-core`, which the
+//! stored decision record also holds. The build validates a rubric as a whole: unique ids, the
+//! questions each gate needs, the pass mark (#21). These types only check what each field holds on
+//! its own.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
-use core::num::NonZeroU32;
 
+use krixis_core::decision::{QuestionKind, RubricVersion};
+use krixis_core::gate::Gate;
 use serde::{Deserialize, Serialize};
 
 /// An error in one field of a rubric.
+///
+/// The version and the minimum score are types of `krixis-core`: a rubric of version zero, or with
+/// a minimum score outside 1 to 5, does not deserialize.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RubricError {
     /// The question id is not upper-case letters, a hyphen and two digits.
     #[error("question id {0:?} is not upper-case letters, a hyphen and two digits")]
     InvalidQuestionId(String),
-    /// The rubric version is zero.
-    #[error("the rubric version must be a positive integer")]
-    ZeroVersion,
-    /// The minimum score is outside 1 to 5.
-    #[error("minimum score {0} is outside 1 to 5")]
-    MinScoreOutOfRange(u8),
-}
-
-/// The decision gate that a rubric serves.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Gate {
-    /// When a run starts or resumes.
-    Triage,
-    /// After the Architect writes a plan.
-    Plan,
-    /// At each command that the allowlist marks for review.
-    ToolWatchdog,
-    /// After the hard gates and the Critic.
-    PrReview,
-}
-
-/// The version of a rubric: a positive integer, raised on every change to a question.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RubricVersion(NonZeroU32);
-
-impl RubricVersion {
-    /// Returns the version as an integer.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0.get()
-    }
-}
-
-impl TryFrom<u32> for RubricVersion {
-    type Error = RubricError;
-
-    fn try_from(version: u32) -> Result<Self, Self::Error> {
-        NonZeroU32::new(version)
-            .map(Self)
-            .ok_or(RubricError::ZeroVersion)
-    }
-}
-
-impl fmt::Display for RubricVersion {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
 }
 
 /// The id of a question: upper-case letters, a hyphen and two digits, such as `PLAN-01`.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct QuestionId(String);
@@ -134,78 +84,22 @@ impl fmt::Display for QuestionId {
     }
 }
 
-/// The lowest score that meets a score question: an integer from 1 to 5.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "u8", into = "u8")]
-pub struct MinScore(u8);
-
-impl MinScore {
-    /// Returns the minimum score as an integer.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl TryFrom<u8> for MinScore {
-    type Error = RubricError;
-
-    fn try_from(score: u8) -> Result<Self, Self::Error> {
-        if (1..=5).contains(&score) {
-            Ok(Self(score))
-        } else {
-            Err(RubricError::MinScoreOutOfRange(score))
-        }
-    }
-}
-
-impl From<MinScore> for u8 {
-    fn from(score: MinScore) -> Self {
-        score.0
-    }
-}
-
-/// The kind of a question, with the answer that meets it.
-///
-/// It serializes as the `kind` field, with `expected` for a predicate and `min_score` for a score.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Expectation {
-    /// Answered `true` or `false`.
-    Predicate {
-        /// The answer that meets the question.
-        expected: bool,
-    },
-    /// Answered with a number from 1 to 5.
-    Score {
-        /// The lowest score that meets the question.
-        min_score: MinScore,
-    },
-}
-
 /// One question of a rubric.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
     /// The id of the question, unique in the rubric.
     pub id: QuestionId,
     /// The question that the Decision Model answers.
     pub text: String,
-    /// The kind of the question, with the answer that meets it.
+    /// The kind of the question, with the answer that meets it: the `kind` field, with `expected`
+    /// for a predicate and `min_score` for a score.
     #[serde(flatten)]
-    pub expectation: Expectation,
+    pub kind: QuestionKind,
     /// Whether the question follows the blocking rows of its gate's decision table.
     pub blocking: bool,
 }
 
 /// The versioned list of questions of one decision gate.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rubric {
     /// The gate that every question of the rubric belongs to.
@@ -221,10 +115,12 @@ pub struct Rubric {
 
 #[cfg(test)]
 mod tests {
+    use krixis_core::decision::{MinScore, QuestionKind};
+    use krixis_core::gate::Gate;
     use serde_json::json;
     use similar_asserts::assert_eq;
 
-    use super::{Expectation, Gate, MinScore, QuestionId, Rubric, RubricError, RubricVersion};
+    use super::{QuestionId, Rubric, RubricError};
 
     #[test]
     fn reads_a_compiled_rubric() {
@@ -247,12 +143,12 @@ mod tests {
         assert_eq!(rubric.version.get(), 3);
         assert_eq!(rubric.pass_mark, Some(85));
         assert_eq!(
-            rubric.questions[0].expectation,
-            Expectation::Predicate { expected: true }
+            rubric.questions[0].kind,
+            QuestionKind::Predicate { expected: true }
         );
         assert_eq!(
-            rubric.questions[1].expectation,
-            Expectation::Score {
+            rubric.questions[1].kind,
+            QuestionKind::Score {
                 min_score: MinScore::try_from(3).expect("3 should be a minimum score")
             }
         );
@@ -313,21 +209,23 @@ mod tests {
 
     #[test]
     fn rejects_a_zero_version_and_a_minimum_score_outside_one_to_five() {
-        assert_eq!(RubricVersion::try_from(0), Err(RubricError::ZeroVersion));
-        assert_eq!(
-            MinScore::try_from(0),
-            Err(RubricError::MinScoreOutOfRange(0))
-        );
-        assert_eq!(
-            MinScore::try_from(6),
-            Err(RubricError::MinScoreOutOfRange(6))
-        );
-        assert!(
-            serde_json::from_value::<Rubric>(
-                json!({"gate": "triage", "version": 0, "questions": []})
-            )
-            .is_err(),
-            "a rubric of version 0 should not deserialize"
-        );
+        for (name, compiled) in [
+            (
+                "a version of 0",
+                json!({"gate": "triage", "version": 0, "questions": []}),
+            ),
+            (
+                "a minimum score of 6",
+                json!({"gate": "plan", "version": 1, "pass_mark": 85, "questions": [
+                    {"id": "PLAN-13", "text": "Is the plan easy to review?", "kind": "score",
+                     "min_score": 6, "blocking": false}
+                ]}),
+            ),
+        ] {
+            assert!(
+                serde_json::from_value::<Rubric>(compiled).is_err(),
+                "a rubric with {name} should not deserialize"
+            );
+        }
     }
 }

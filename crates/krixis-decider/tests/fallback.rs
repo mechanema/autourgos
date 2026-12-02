@@ -7,10 +7,10 @@ use core::slice;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use krixis_core::decision::{Answer, ProviderRef, Score};
 use krixis_decider::{
-    Answer, CacheKey, Confidence, Context, DecideError, Decider, DecisionRecord, FallbackDecider,
-    Generation, GenerationRequest, Provider, Response, Rubric, Score, Transport, TransportError,
-    UnreadableReason,
+    CacheKey, Confidence, Context, DecideError, Decider, FallbackDecider, Generation,
+    GenerationRequest, ModelAnswers, Response, Rubric, Transport, TransportError, UnreadableReason,
 };
 use serde_json::json;
 use similar_asserts::assert_eq;
@@ -73,8 +73,8 @@ fn plan_rubric() -> Rubric {
     .expect("plan rubric should deserialize")
 }
 
-fn provider() -> Provider {
-    Provider::new("fallback", "model-a", "2026-11-01")
+fn provider() -> ProviderRef {
+    ProviderRef::new("fallback", "model-a", "2026-11-01")
 }
 
 fn context() -> Context {
@@ -90,7 +90,7 @@ fn decider(transport: Recorded) -> FallbackDecider<Recorded> {
     FallbackDecider::new(provider(), transport)
 }
 
-fn decide(decider: &FallbackDecider<Recorded>) -> Result<DecisionRecord, DecideError> {
+fn decide(decider: &FallbackDecider<Recorded>) -> Result<ModelAnswers, DecideError> {
     pollster::block_on(decider.decide(&plan_rubric(), &context()))
 }
 
@@ -105,8 +105,8 @@ fn score(value: f64) -> Answer {
     Answer::Score(Score::try_from(value).expect("value should be a score"))
 }
 
-fn responses(record: &DecisionRecord) -> Vec<(&str, Response)> {
-    record
+fn responses(answers: &ModelAnswers) -> Vec<(&str, Response)> {
+    answers
         .answers
         .iter()
         .map(|answer| (answer.question.as_str(), answer.response))
@@ -129,9 +129,9 @@ fn reads_a_reply_that_follows_the_schema() {
 
     let result = decide(&decider(Recorded::text(reply)));
 
-    let record = result.expect("decision should succeed");
+    let answers = result.expect("decision should succeed");
     assert_eq!(
-        responses(&record),
+        responses(&answers),
         [
             ("PLAN-01", answered(Answer::Predicate(true), 0.95)),
             ("PLAN-02", answered(Answer::Predicate(true), 0.91)),
@@ -144,9 +144,9 @@ fn reads_a_reply_that_follows_the_schema() {
             ("PLAN-14", answered(score(5.0), 0.9)),
         ]
     );
-    assert_eq!(record.provider, provider());
+    assert_eq!(answers.provider, provider());
     assert_eq!(
-        record.cache_key,
+        answers.cache_key,
         CacheKey::compute(&provider(), &plan_rubric(), &context())
             .expect("cache key should compute")
     );
@@ -195,12 +195,12 @@ fn reads_a_fractional_score() {
 
     let result = decide(&decider(Recorded::text(reply)));
 
-    let record = result.expect("decision should succeed");
-    let plan_13 = record
+    let answers = result.expect("decision should succeed");
+    let plan_13 = answers
         .answers
         .iter()
         .find(|answer| answer.question.as_str() == "PLAN-13")
-        .expect("record should have PLAN-13");
+        .expect("the answers should have PLAN-13");
     assert_eq!(plan_13.response, answered(score(2.6), 0.95));
 }
 
@@ -208,14 +208,14 @@ fn reads_a_fractional_score() {
 fn a_refusal_makes_every_answer_unreadable() {
     let result = decide(&decider(Recorded::new([Ok(Generation::Refused)])));
 
-    let record = result.expect("a refusal should still give a record");
-    assert_eq!(record.answers.len(), plan_rubric().questions.len());
+    let answers = result.expect("a refusal should still give answers");
+    assert_eq!(answers.answers.len(), plan_rubric().questions.len());
     assert!(
-        record
+        answers
             .answers
             .iter()
             .all(|answer| answer.response == Response::unreadable(UnreadableReason::Refused)),
-        "every answer should be refused: {record:?}"
+        "every answer should be refused: {answers:?}"
     );
 }
 

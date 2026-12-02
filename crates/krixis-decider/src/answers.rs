@@ -1,99 +1,37 @@
 // SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 
-//! The decision record that a decider returns (`docs/specification.md`, section 8,
-//! `decision_record.json`).
+//! The answers that a decider returns, before any policy.
 //!
-//! Provisional: these types move to `krixis-core` once #40 merges.
+//! `krixis-policy` reads them, with the thresholds, to pick the band of each answer and the verdict
+//! of the gate. The stored decision record, `decision_record.json` in `docs/specification.md`,
+//! section 8, is the [`DecisionRecord`] of `krixis-core`. It holds the same types as this module
+//! for the gate, the provider, the rubric version, the kind of each question and each answer.
+//!
+//! [`DecisionRecord`]: krixis_core::decision::DecisionRecord
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
+use krixis_core::decision::{Answer, ProviderRef, QuestionKind, RubricVersion};
+use krixis_core::gate::Gate;
 use serde::{Deserialize, Serialize};
 
 use crate::cache_key::CacheKey;
-use crate::rubric::{Expectation, Gate, Question, QuestionId, Rubric, RubricVersion};
+use crate::rubric::{Question, QuestionId, Rubric};
 
-/// A value outside the range of a [`Score`] or a [`Confidence`].
+/// A value outside the range of a [`Confidence`].
+///
+/// A score outside 1 to 5 is a [`RangeError`](krixis_core::decision::RangeError) of
+/// `krixis-core`.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ValueError {
-    /// The score is not a number from 1 to 5.
-    #[error("score {0} is not a number from 1 to 5")]
-    ScoreOutOfRange(f64),
     /// The confidence is not a number from 0 to 1.
     #[error("confidence {0} is not a number from 0 to 1")]
     ConfidenceOutOfRange(f64),
 }
 
-/// The Decision Model that answers: provider, model name and model version.
-///
-/// The three fields go into the [`CacheKey`], and thresholds are calibrated per provider, model and
-/// rubric version.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Provider {
-    /// The provider, such as `mock`.
-    pub name: String,
-    /// The model name.
-    pub model: String,
-    /// The model version.
-    pub model_version: String,
-}
-
-impl Provider {
-    /// Creates a provider from its name, its model name and its model version.
-    #[must_use]
-    pub fn new(
-        name: impl Into<String>,
-        model: impl Into<String>,
-        model_version: impl Into<String>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            model: model.into(),
-            model_version: model_version.into(),
-        }
-    }
-}
-
-/// A score answer: a number from 1 to 5. Fractions are allowed.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f64", into = "f64")]
-pub struct Score(f64);
-
-impl Score {
-    /// Returns the score as a number.
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0
-    }
-}
-
-impl TryFrom<f64> for Score {
-    type Error = ValueError;
-
-    fn try_from(score: f64) -> Result<Self, Self::Error> {
-        if (1.0..=5.0).contains(&score) {
-            Ok(Self(score))
-        } else {
-            Err(ValueError::ScoreOutOfRange(score))
-        }
-    }
-}
-
-impl From<Score> for f64 {
-    fn from(score: Score) -> Self {
-        score.0
-    }
-}
-
 /// The confidence of an answer: the probability, from 0 to 1, that the answer is right.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct Confidence(f64);
@@ -124,42 +62,8 @@ impl From<Confidence> for f64 {
     }
 }
 
-/// A readable answer.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum Answer {
-    /// The answer to a predicate.
-    Predicate(bool),
-    /// The answer to a score question.
-    Score(Score),
-}
-
-impl Answer {
-    /// Returns the answer that meets `expectation`: the expected answer of a predicate, the minimum
-    /// score of a score question.
-    #[must_use]
-    pub fn meeting(expectation: Expectation) -> Self {
-        match expectation {
-            Expectation::Predicate { expected } => Self::Predicate(expected),
-            Expectation::Score { min_score } => Self::Score(Score(f64::from(min_score.get()))),
-        }
-    }
-
-    const fn is_kind_of(self, expectation: Expectation) -> bool {
-        matches!(
-            (self, expectation),
-            (Self::Predicate(_), Expectation::Predicate { .. })
-                | (Self::Score(_), Expectation::Score { .. })
-        )
-    }
-}
-
 /// Why an answer is unreadable. Every unreadable answer falls in the low band
 /// (`docs/specification.md`, section 7, "Answers").
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnreadableReason {
@@ -178,14 +82,12 @@ pub enum UnreadableReason {
 }
 
 /// What the Decision Model replied to one question.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
     /// A readable answer, with its confidence.
     Answered {
-        /// The answer.
+        /// The answer: a JSON boolean or number.
         answer: Answer,
         /// The confidence of the answer.
         confidence: Confidence,
@@ -198,11 +100,11 @@ pub enum Response {
 }
 
 impl Response {
-    /// Reads `answer` with its `confidence` for a question of `expectation`: an answer of the wrong
-    /// kind is unreadable.
+    /// Reads `answer` with its `confidence` for a question of `kind`: an answer of the wrong kind
+    /// is unreadable.
     #[must_use]
-    pub fn read(expectation: Expectation, answer: Answer, confidence: Confidence) -> Self {
-        if answer.is_kind_of(expectation) {
+    pub fn read(kind: QuestionKind, answer: Answer, confidence: Confidence) -> Self {
+        if answer.is_kind_of(kind) {
             Self::Answered { answer, confidence }
         } else {
             Self::unreadable(UnreadableReason::WrongKind)
@@ -221,8 +123,6 @@ impl Response {
 ///
 /// `krixis-policy` adds the band of the response, from the thresholds of the provider, the model
 /// and the rubric version.
-///
-/// Provisional: moves to `krixis-core` once #40 merges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuestionRecord {
     /// The id of the question.
@@ -231,42 +131,44 @@ pub struct QuestionRecord {
     pub blocking: bool,
     /// The kind of the question, with the answer that meets it.
     #[serde(flatten)]
-    pub expected: Expectation,
+    pub kind: QuestionKind,
     /// What the Decision Model replied.
     pub response: Response,
 }
 
-/// What a decider returns: the answers of a Decision Model to every question of a rubric.
+/// What a decider returns: the answers of a Decision Model to every question of a rubric, before
+/// any policy.
 ///
-/// Provisional: moves to `krixis-core` once #40 merges, where it becomes the `decision_record.json`
-/// artifact of `docs/specification.md`, section 8. The decider fills the fields it knows. The
-/// others are added outside the decider:
+/// It is not the stored decision record, the
+/// [`DecisionRecord`](krixis_core::decision::DecisionRecord) of `krixis-core`
+/// (`docs/specification.md`, section 8, `decision_record.json`). `krixis-policy` builds that record
+/// from these answers, and adds what the decider does not know:
 ///
-/// - `run_id`, `seq`, `decided_at` and `prev_hash` by the run's Durable Object, which passes in the
-///   time and the identifiers: this crate reads no clock;
-/// - the band of each answer and the `verdict` by `krixis-policy`, from the thresholds.
+/// - `run_id`, `seq`, `decided_at` and `prev_hash`, which the run's Durable Object passes in: this
+///   crate reads no clock;
+/// - the band of each answer and the `verdict`, from the thresholds.
 ///
-/// The `rubric` field of the specification, the rubric id and version, is `gate` and
-/// `rubric_version` here: there is one rubric per gate.
+/// The `rubric` field of the record, the rubric id and version, is `gate` and `rubric_version`
+/// here: there is one rubric per gate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DecisionRecord {
+pub struct ModelAnswers {
     /// The decision gate.
     pub gate: Gate,
     /// The version of the rubric.
     pub rubric_version: RubricVersion,
     /// The Decision Model that answered.
-    pub provider: Provider,
+    pub provider: ProviderRef,
     /// The hash of the canonical JSON of the provider, the whole rubric and the context.
     pub cache_key: CacheKey,
     /// One record per question of the rubric, in the order of the rubric.
     pub answers: Vec<QuestionRecord>,
 }
 
-impl DecisionRecord {
-    /// Builds the record of `rubric`, with the response that `respond` gives to each question.
+impl ModelAnswers {
+    /// Builds the answers to `rubric`, with the response that `respond` gives to each question.
     pub(crate) fn new(
         rubric: &Rubric,
-        provider: &Provider,
+        provider: &ProviderRef,
         cache_key: CacheKey,
         mut respond: impl FnMut(&Question) -> Response,
     ) -> Self {
@@ -276,7 +178,7 @@ impl DecisionRecord {
             .map(|question| QuestionRecord {
                 question: question.id.clone(),
                 blocking: question.blocking,
-                expected: question.expectation,
+                kind: question.kind,
                 response: respond(question),
             })
             .collect();
@@ -301,27 +203,14 @@ impl DecisionRecord {
 
 #[cfg(test)]
 mod tests {
+    use krixis_core::decision::{Answer, MinScore, QuestionKind, Score};
     use serde_json::json;
     use similar_asserts::assert_eq;
 
-    use super::{Answer, Confidence, Response, Score, UnreadableReason, ValueError};
-    use crate::rubric::{Expectation, MinScore};
+    use super::{Confidence, Response, UnreadableReason, ValueError};
 
     fn confidence(value: f64) -> Confidence {
         Confidence::try_from(value).expect("value should be a confidence")
-    }
-
-    #[test]
-    fn scores_are_numbers_from_one_to_five_with_fractions() {
-        for value in [1.0, 2.6, 5.0] {
-            assert_eq!(Score::try_from(value).map(Score::get), Ok(value));
-        }
-        for value in [0.99, 5.01, f64::NAN, f64::INFINITY] {
-            assert!(
-                Score::try_from(value).is_err(),
-                "{value} should not be a score"
-            );
-        }
     }
 
     #[test]
@@ -343,8 +232,8 @@ mod tests {
 
     #[test]
     fn an_answer_of_the_wrong_kind_is_unreadable() {
-        let predicate = Expectation::Predicate { expected: true };
-        let score = Expectation::Score {
+        let predicate = QuestionKind::Predicate { expected: true };
+        let score = QuestionKind::Score {
             min_score: MinScore::try_from(3).expect("3 should be a minimum score"),
         };
         let four = Answer::Score(Score::try_from(4.0).expect("4 should be a score"));
@@ -367,46 +256,43 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_answer_is_the_expected_answer_or_the_minimum_score() {
-        let min_score = MinScore::try_from(3).expect("3 should be a minimum score");
-
-        assert_eq!(
-            Answer::meeting(Expectation::Predicate { expected: false }),
-            Answer::Predicate(false)
-        );
-        assert_eq!(
-            Answer::meeting(Expectation::Score { min_score }),
-            Answer::Score(Score::try_from(3.0).expect("3 should be a score"))
-        );
-    }
-
-    #[test]
     fn responses_serialize_with_a_status() {
         let answered = Response::Answered {
             answer: Answer::Predicate(true),
             confidence: confidence(0.95),
         };
+        let scored = Response::Answered {
+            answer: Answer::Score(Score::try_from(2.6).expect("2.6 should be a score")),
+            confidence: confidence(0.7),
+        };
 
         assert_eq!(
             serde_json::to_value(answered).expect("response should serialize"),
-            json!({
-                "status": "answered",
-                "answer": {"kind": "predicate", "value": true},
-                "confidence": 0.95
-            })
+            json!({"status": "answered", "answer": true, "confidence": 0.95})
+        );
+        assert_eq!(
+            serde_json::to_value(scored).expect("response should serialize"),
+            json!({"status": "answered", "answer": 2.6, "confidence": 0.7})
         );
         assert_eq!(
             serde_json::to_value(Response::unreadable(UnreadableReason::ScoreOutOfRange))
                 .expect("response should serialize"),
             json!({"status": "unreadable", "reason": "score_out_of_range"})
         );
-        assert!(
-            serde_json::from_value::<Response>(
-                json!({"status": "answered", "answer": {"kind": "predicate",
-                "value": true}, "confidence": 1.2})
-            )
-            .is_err(),
-            "a confidence above 1 should not deserialize"
-        );
+        for (name, json) in [
+            (
+                "a confidence above 1",
+                json!({"status": "answered", "answer": true, "confidence": 1.2}),
+            ),
+            (
+                "a score above 5",
+                json!({"status": "answered", "answer": 7, "confidence": 0.9}),
+            ),
+        ] {
+            assert!(
+                serde_json::from_value::<Response>(json).is_err(),
+                "a response with {name} should not deserialize"
+            );
+        }
     }
 }
