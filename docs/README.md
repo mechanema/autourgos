@@ -4,7 +4,7 @@ Krixis is an agentic software factory in Rust on Cloudflare that turns an intent
 documentation follows the [Diátaxis framework](https://diataxis.fr/), which organizes content by what you need right
 now.
 
-Krixis requires a Rust toolchain (1.85 or later, for the 2024 edition) to build it. The factory itself is not built
+Krixis requires a Rust toolchain (1.91 or later, which workers-rs 0.9.0 needs) to build it. The factory itself is not built
 yet: today the `krixis` binary only prints its name and version. The [specification](specification.md) describes the
 target design, and the [roadmap](roadmap.md) orders the work.
 

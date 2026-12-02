@@ -658,13 +658,13 @@ impl Step<'_> {
         for timer in Timer::ALL {
             self.disarm(timer);
         }
-        if let Some(pending) = self.run.pending.take() {
-            if pending.status == PendingStatus::Sent {
-                self.run.abandoned = Some(Abandoned {
-                    id: pending.id,
-                    estimate: pending.estimate,
-                });
-            }
+        if let Some(pending) = self.run.pending.take()
+            && pending.status == PendingStatus::Sent
+        {
+            self.run.abandoned = Some(Abandoned {
+                id: pending.id,
+                estimate: pending.estimate,
+            });
         }
         self.run.tool_calls.clear();
         self.run.phase = phase;
@@ -725,13 +725,13 @@ impl Step<'_> {
             return;
         }
         let estimate = pending.request.estimate(&self.input.estimates);
-        if let Some(estimate) = estimate {
-            if self.run.spent.saturating_add(estimate) > self.run.config.limits.budget {
-                // The run escalates without making the call.
-                self.run.pending = None;
-                self.end(Phase::Escalated(EscalationReason::Budget));
-                return;
-            }
+        if let Some(estimate) = estimate
+            && self.run.spent.saturating_add(estimate) > self.run.config.limits.budget
+        {
+            // The run escalates without making the call.
+            self.run.pending = None;
+            self.end(Phase::Escalated(EscalationReason::Budget));
+            return;
         }
         if let Some(pending) = &mut self.run.pending {
             pending.estimate = estimate.unwrap_or(Cost::ZERO);

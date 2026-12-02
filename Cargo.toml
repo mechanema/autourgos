@@ -21,10 +21,10 @@ members = [
 # .github/release-please-config.json: keep it equal to .release-please-manifest.json.
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.91"
 authors = ["Nicolas Lamirault <nicolas.lamirault@gmail.com>"]
 license = "Apache-2.0"
-repository = "https://github.com/mechanema/autourgos"
+repository = "https://github.com/mechanema/krixis"
 readme = "README.md"
 publish = false
 
