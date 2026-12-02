@@ -10,7 +10,7 @@ repository:
   # A short description of the repository that will show up on GitHub
   description: "An agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request."
   # A URL with more information about the repository
-  homepage: https://github.com/mechanema/autourgos
+  homepage: https://github.com/mechanema/krixis
   # A comma-separated list of topics to set on the repository
   topics: rust
   # Either `true` to make the repository private, or `false` to make it public.

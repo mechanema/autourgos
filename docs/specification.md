@@ -164,21 +164,28 @@ Decided by [ADR-0001].
 
 ### Agents and LLM Access
 
-Decided by [ADR-0002].
+Decided by [ADR-0002]. The crate, the provider and the credentials are decided in [#33].
 
 - The Architect, the Coder and the Critic run their tool-use loop in the run's Durable Object. The sandbox runs tools.
   It does not run an agent harness.
 - One step is one model call and the tool calls it asks for. Each step is stored before the next one starts, and the
   loop continues on an alarm.
+- The loop lives in `krixis-agent`, which builds for Wasm and native, so the run's Durable Object and the local runner
+  ([#23]) run the same code. Like the run state machine, the loop does no I/O: each step returns the commands to run,
+  such as a model call or a tool call, and their results come back as events.
 - Each file or shell tool call goes through the policy checks ([#11], [#12]), then to `krixis-sandbox-agent`.
-- The LLM key comes from Workers Secrets, from Secrets Store or from AI Gateway stored keys. It never reaches the
-  sandbox.
-- The Durable Object counts the usage of each model call, and stops the run when the budget is spent.
-- The LLM provider, and whether calls go through AI Gateway, are open ([ADR-0002]).
+- Model calls go through Cloudflare AI Gateway, to the Anthropic Messages API (`/anthropic/v1/messages`). The model
+  client sits behind a trait, so another provider needs only another implementation.
+- The Anthropic key is stored in AI Gateway (bring your own key, backed by Secrets Store). The Worker holds only the
+  gateway token, and the sandbox holds neither. The gateway requires authentication and provider credentials, so a
+  request without a stored key fails instead of falling back to Unified Billing. Payload logging is off, so the gateway
+  keeps no prompt and no diff ([#17]).
+- The Durable Object reads the usage of each model call from the `usage` field of its response, and stops the run when
+  the budget is spent.
 
 ### Sandbox
 
-Proposed in [#6]. Credentials decided by [ADR-0002].
+Proposed in [#6] and built in [#49]. Credentials decided by [ADR-0002].
 
 - The sandbox is a Cloudflare Container owned by the run's Durable Object. Krixis drives it from Rust.
 - The `workers-rs` `Container` exposes `running`, `start`, `wait_for_exit`, `destroy`, `signal` and `get_tcp_port`. Its
@@ -188,9 +195,10 @@ Proposed in [#6]. Credentials decided by [ADR-0002].
   directory, timeout, output limits), read, write and diff ([#6]).
 - `krixis-sandbox-client` reaches the agent through `get_tcp_port`, from the run's Durable Object.
 - The agent resolves real paths, symlinks included, before any read or write. It refuses paths outside the workspace.
-- Containers start with `enable_internet(false)`. How a build fetches its dependencies is open ([#6], [ADR-0002]).
-- A long command cannot be one blocking call, because each step must fit in one alarm. How the agent starts a command
-  and reports its result is open ([ADR-0002]).
+- Containers start with `enable_internet(false)`. How a build fetches its dependencies is open ([#51], [ADR-0002]).
+- A long command cannot be one blocking call, because each step must fit in one alarm. The agent runs each command as a
+  job: the Durable Object starts it, then polls its status. Each status carries the agent's boot id, so a restarted
+  container shows ([#49]).
 
 ### Storage
 
@@ -209,7 +217,8 @@ The run index is a derived view. When it disagrees with the run's Durable Object
 
 ### Decision Providers
 
-Proposed in [#8].
+Proposed in [#8]. [#47] built the trait, the mock decider, the fallback decider and the cache key. [#50] tracks the
+provider adapters and their calibration.
 
 - `krixis-decider` defines a `Decider` trait. It takes a rubric and a context, and returns a decision record.
 - A mock decider serves tests and the local mode ([#23]).
@@ -228,22 +237,22 @@ Proposed in [#8].
 
 ### Workspace
 
-The repository holds one binary crate today. The workspace below is the target layout. It follows [#3], with the ingress
-split out of `krixis-worker` as [ADR-0003] requires.
+The workspace follows [#3], with the ingress split out of `krixis-worker` as [ADR-0003] requires, and the agent loop in a
+crate of its own ([#33]).
 
 | Crate                   | Role                                                                               | Target          |
 | ----------------------- | ---------------------------------------------------------------------------------- | --------------- |
 | `krixis-core`           | Artifact contracts, identifiers, pure run state machine                            | Wasm and native |
 | `krixis-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                | Wasm and native |
 | `krixis-decider`        | Decision Model trait, mock and adapters                                            | Wasm            |
+| `krixis-agent`          | Agent loop of the Architect, the Coder and the Critic, with no I/O ([#33])         | Wasm and native |
 | `krixis-sandbox-client` | Client of the sandbox agent, from the run Durable Object                           | Wasm            |
 | `krixis-sandbox-agent`  | HTTP server inside the Container                                                   | Native          |
 | `krixis-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003]) | Wasm            |
 | `krixis-worker`         | Queue consumer and run Durable Object                                              | Wasm            |
 | `krixis`                | Command-line tool and local runner ([#23])                                         | Native          |
 
-Which crate holds the agent loop, and which Worker hosts the cron jobs, are open. See
-[Open Questions](#13-open-questions).
+Which Worker hosts the cron jobs is open. See [Open Questions](#13-open-questions).
 
 ## 5. Trust Boundaries and Credentials
 
@@ -1235,7 +1244,7 @@ Proposed in [#23].
 
 - Traits cover storage, sandbox, decider, LLM and clock.
 - Local implementations: files instead of R2 and D1; a Docker container or a local process running
-  `krixis-sandbox-agent`; the mock decider; recorded LLM responses.
+  `krixis-sandbox-agent`; the mock decider; recorded Anthropic Messages responses, stored as JSON ([#33]).
 - `krixis run --local <intent.json>` runs from triage to patch, and writes the artifacts to a local directory.
 - Integration tests run this pipeline in CI without network access.
 
@@ -1255,15 +1264,20 @@ These questions do not change the decisions. The issues named in each one answer
 
 From [ADR-0002]:
 
-1. If a hybrid design comes back: how a Rust Worker registers an outbound intercept. `workers-rs` has no API for it.
-2. Which LLM provider, and whether calls go through AI Gateway or straight to the provider.
-3. Where the loop reads the usage of each model call ([#33]). [Limits](#limits) proposes when the run checks and
-   charges its budget, and a price table that turns usage into cost.
-4. How `krixis-sandbox-agent` runs a long command: start, then poll, so that each step fits in one alarm ([#6]).
+1. If a hybrid design comes back: how a Rust Worker registers an outbound intercept. `workers-rs` has no API for it
+   ([#51]).
+2. Which LLM provider, and whether calls go through AI Gateway or straight to the provider. Decided in [#33]: AI
+   Gateway, to the Anthropic Messages API, with a stored key. See [Agents and LLM Access](#agents-and-llm-access).
+3. Where the loop reads the usage of each model call. Decided in [#33]: from the `usage` field of each response, not
+   from the gateway analytics. [Limits](#limits) proposes when the run checks and charges its budget, and a price table
+   that turns usage into cost.
+4. How `krixis-sandbox-agent` runs a long command. Answered by [#49]: the Durable Object starts a job, then polls its
+   status, so that each step fits in one alarm.
 5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
 6. Which existing harness, if any, would justify reopening the decision.
-7. How the sandbox fetches dependencies while `enable_internet(false)` is on ([#6]).
-8. Which crate holds the agent loop. A crate that builds for Wasm and native would let the local mode reuse it ([#23]).
+7. How the sandbox fetches dependencies while `enable_internet(false)` is on ([#51]).
+8. Which crate holds the agent loop. Decided in [#33]: `krixis-agent`, which builds for Wasm and native, so the local
+   mode reuses it ([#23]).
 
 From [ADR-0003]:
 
@@ -1279,9 +1293,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 
 | Issue | Open points                                                                                                                                                                                                                                                                                                                           | Section                                                           |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [#6]  | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`. How the agent starts a long command and reports its result.                                                                                                                                                           | [Sandbox](#sandbox)                                               |
 | [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
-| [#8]  | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                    | [Decision Providers](#decision-providers)                         |
 | [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
 | [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                      | [Final Diff Gate](#final-diff-gate)                               |
 | [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                | [Forbidden Paths](#forbidden-paths)                               |
@@ -1290,13 +1302,15 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                             | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
 | [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `krixis/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
 | [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                      | [Audit Trail](#audit-trail-and-retention)                         |
-| [#18] | The calibrated thresholds of each provider, model and rubric version ([#8]). The full question list of each rubric, and how many questions one call may carry ([#8], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                              | [Decision Gates](#decision-gates)                                 |
+| [#18] | The calibrated thresholds of each provider, model and rubric version ([#50]). The full question list of each rubric, and how many questions one call may carry ([#50], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                            | [Decision Gates](#decision-gates)                                 |
 | [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                             | [Run Lifecycle](#6-run-lifecycle)                                 |
 | [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                     | [`run_id`](#run_id)                                               |
 | [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                      | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
 | [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                              | [Agent Context](#agent-context)                                   |
-| [#23] | The format of recorded LLM responses. The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                 | [Local Mode](#local-mode)                                         |
+| [#23] | The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                                                       | [Local Mode](#local-mode)                                         |
 | [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                         | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
+| [#50] | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                    | [Decision Providers](#decision-providers)                         |
+| [#51] | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`.                                                                                                                                                                                                                       | [Sandbox](#sandbox)                                               |
 
 ## References
 
@@ -1321,30 +1335,34 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [ADR-0001]: adr/0001-orchestrator-durable-object.md
 [ADR-0002]: adr/0002-agent-loop-in-control-plane.md
 [ADR-0003]: adr/0003-authorize-triggers-at-ingress.md
-[#3]: https://github.com/mechanema/autourgos/issues/3
-[#4]: https://github.com/mechanema/autourgos/issues/4
-[#5]: https://github.com/mechanema/autourgos/issues/5
-[#6]: https://github.com/mechanema/autourgos/issues/6
-[#7]: https://github.com/mechanema/autourgos/issues/7
-[#8]: https://github.com/mechanema/autourgos/issues/8
-[#9]: https://github.com/mechanema/autourgos/issues/9
-[#10]: https://github.com/mechanema/autourgos/issues/10
-[#11]: https://github.com/mechanema/autourgos/issues/11
-[#12]: https://github.com/mechanema/autourgos/issues/12
-[#13]: https://github.com/mechanema/autourgos/issues/13
-[#14]: https://github.com/mechanema/autourgos/issues/14
-[#15]: https://github.com/mechanema/autourgos/issues/15
-[#16]: https://github.com/mechanema/autourgos/issues/16
-[#17]: https://github.com/mechanema/autourgos/issues/17
-[#18]: https://github.com/mechanema/autourgos/issues/18
-[#19]: https://github.com/mechanema/autourgos/issues/19
-[#20]: https://github.com/mechanema/autourgos/issues/20
-[#21]: https://github.com/mechanema/autourgos/issues/21
-[#22]: https://github.com/mechanema/autourgos/issues/22
-[#23]: https://github.com/mechanema/autourgos/issues/23
-[#24]: https://github.com/mechanema/autourgos/issues/24
-[#25]: https://github.com/mechanema/autourgos/issues/25
-[#33]: https://github.com/mechanema/autourgos/issues/33
+[#3]: https://github.com/mechanema/krixis/issues/3
+[#4]: https://github.com/mechanema/krixis/issues/4
+[#5]: https://github.com/mechanema/krixis/issues/5
+[#6]: https://github.com/mechanema/krixis/issues/6
+[#7]: https://github.com/mechanema/krixis/issues/7
+[#8]: https://github.com/mechanema/krixis/issues/8
+[#9]: https://github.com/mechanema/krixis/issues/9
+[#10]: https://github.com/mechanema/krixis/issues/10
+[#11]: https://github.com/mechanema/krixis/issues/11
+[#12]: https://github.com/mechanema/krixis/issues/12
+[#13]: https://github.com/mechanema/krixis/issues/13
+[#14]: https://github.com/mechanema/krixis/issues/14
+[#15]: https://github.com/mechanema/krixis/issues/15
+[#16]: https://github.com/mechanema/krixis/issues/16
+[#17]: https://github.com/mechanema/krixis/issues/17
+[#18]: https://github.com/mechanema/krixis/issues/18
+[#19]: https://github.com/mechanema/krixis/issues/19
+[#20]: https://github.com/mechanema/krixis/issues/20
+[#21]: https://github.com/mechanema/krixis/issues/21
+[#22]: https://github.com/mechanema/krixis/issues/22
+[#23]: https://github.com/mechanema/krixis/issues/23
+[#24]: https://github.com/mechanema/krixis/issues/24
+[#25]: https://github.com/mechanema/krixis/issues/25
+[#33]: https://github.com/mechanema/krixis/issues/33
+[#47]: https://github.com/mechanema/krixis/pull/47
+[#49]: https://github.com/mechanema/krixis/pull/49
+[#50]: https://github.com/mechanema/krixis/issues/50
+[#51]: https://github.com/mechanema/krixis/issues/51
 [Durable Objects: alarms]: https://developers.cloudflare.com/durable-objects/api/alarms/
 [Durable Objects: `setAlarm`]: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#setalarm
 [octokit `issues.unlabeled` schema]: https://github.com/octokit/webhooks/blob/v7.6.1/payload-schemas/api.github.com/issues/unlabeled.schema.json
@@ -1377,4 +1395,4 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [Guo et al. 2017]: https://proceedings.mlr.press/v70/guo17a.html
 [Jev on AI/ML API]: https://docs.aimlapi.com/api-references/decision-models/typesafe/jev
 [OpenAI API: decisions]: https://developers.openai.com/api/reference/resources/decisions
-[roadmap]: https://github.com/mechanema/autourgos/blob/main/docs/roadmap.md
+[roadmap]: https://github.com/mechanema/krixis/blob/main/docs/roadmap.md

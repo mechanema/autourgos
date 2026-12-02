@@ -280,17 +280,17 @@ reopen option 3, with these conditions:
   [`durable.rs`](https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/durable.rs) and
   [`env.rs`](https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/env.rs)
 
-[#3]: https://github.com/mechanema/autourgos/issues/3
-[#4]: https://github.com/mechanema/autourgos/issues/4
-[#5]: https://github.com/mechanema/autourgos/issues/5
-[#6]: https://github.com/mechanema/autourgos/issues/6
-[#7]: https://github.com/mechanema/autourgos/issues/7
-[#8]: https://github.com/mechanema/autourgos/issues/8
-[#11]: https://github.com/mechanema/autourgos/issues/11
-[#12]: https://github.com/mechanema/autourgos/issues/12
-[#15]: https://github.com/mechanema/autourgos/issues/15
-[#17]: https://github.com/mechanema/autourgos/issues/17
-[#22]: https://github.com/mechanema/autourgos/issues/22
-[#23]: https://github.com/mechanema/autourgos/issues/23
-[#24]: https://github.com/mechanema/autourgos/issues/24
-[#25]: https://github.com/mechanema/autourgos/issues/25
+[#3]: https://github.com/mechanema/krixis/issues/3
+[#4]: https://github.com/mechanema/krixis/issues/4
+[#5]: https://github.com/mechanema/krixis/issues/5
+[#6]: https://github.com/mechanema/krixis/issues/6
+[#7]: https://github.com/mechanema/krixis/issues/7
+[#8]: https://github.com/mechanema/krixis/issues/8
+[#11]: https://github.com/mechanema/krixis/issues/11
+[#12]: https://github.com/mechanema/krixis/issues/12
+[#15]: https://github.com/mechanema/krixis/issues/15
+[#17]: https://github.com/mechanema/krixis/issues/17
+[#22]: https://github.com/mechanema/krixis/issues/22
+[#23]: https://github.com/mechanema/krixis/issues/23
+[#24]: https://github.com/mechanema/krixis/issues/24
+[#25]: https://github.com/mechanema/krixis/issues/25

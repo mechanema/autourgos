@@ -24,7 +24,7 @@ request is not built yet. This tutorial gets your machine ready for the work tha
 Clone the repository into a `krixis` directory and enter it:
 
 ```shell
-git clone https://github.com/mechanema/autourgos.git krixis
+git clone https://github.com/mechanema/krixis.git krixis
 cd krixis
 ```
 
@@ -100,4 +100,4 @@ rustup, update it with `rustup update stable`.
 **Problem**: `make` prints the list of targets and builds nothing.
 **Solution**: Run `make` with a target, such as `make build`. With no target, the Makefile prints its help.
 
-[#23]: https://github.com/mechanema/autourgos/issues/23
+[#23]: https://github.com/mechanema/krixis/issues/23
