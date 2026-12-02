@@ -261,11 +261,11 @@ Amended on 2026-12-02: the trigger label is `krixis/run`, and every factory labe
 
 ## References
 
-- Krixis issues: [#3](https://github.com/mechanema/autourgos/issues/3), [#4](https://github.com/mechanema/autourgos/issues/4),
-  [#5](https://github.com/mechanema/autourgos/issues/5), [#13](https://github.com/mechanema/autourgos/issues/13),
-  [#14](https://github.com/mechanema/autourgos/issues/14), [#15](https://github.com/mechanema/autourgos/issues/15),
-  [#16](https://github.com/mechanema/autourgos/issues/16), [#19](https://github.com/mechanema/autourgos/issues/19),
-  [#20](https://github.com/mechanema/autourgos/issues/20), [#25](https://github.com/mechanema/autourgos/issues/25)
+- Krixis issues: [#3](https://github.com/mechanema/krixis/issues/3), [#4](https://github.com/mechanema/krixis/issues/4),
+  [#5](https://github.com/mechanema/krixis/issues/5), [#13](https://github.com/mechanema/krixis/issues/13),
+  [#14](https://github.com/mechanema/krixis/issues/14), [#15](https://github.com/mechanema/krixis/issues/15),
+  [#16](https://github.com/mechanema/krixis/issues/16), [#19](https://github.com/mechanema/krixis/issues/19),
+  [#20](https://github.com/mechanema/krixis/issues/20), [#25](https://github.com/mechanema/krixis/issues/25)
 - strands-factory (commit `49a0576`):
   [architecture, trust boundaries](https://github.com/strands-agents/devtools/blob/49a05764a8d3e55c4bb29694b454e8b0091f35aa/strands-factory/docs/architecture.md#trust-boundaries),
   [security model](https://github.com/strands-agents/devtools/blob/49a05764a8d3e55c4bb29694b454e8b0091f35aa/strands-factory/docs/security.md),

@@ -177,14 +177,14 @@ phase:
 - [Cloudflare Containers](https://developers.cloudflare.com/containers/)
 - [`workers-rs`](https://github.com/cloudflare/workers-rs), to write Cloudflare Workers in Rust through WebAssembly.
 
-[#7]: https://github.com/mechanema/autourgos/issues/7
-[#9]: https://github.com/mechanema/autourgos/issues/9
-[#11]: https://github.com/mechanema/autourgos/issues/11
-[#12]: https://github.com/mechanema/autourgos/issues/12
-[#15]: https://github.com/mechanema/autourgos/issues/15
-[#18]: https://github.com/mechanema/autourgos/issues/18
-[#20]: https://github.com/mechanema/autourgos/issues/20
-[#23]: https://github.com/mechanema/autourgos/issues/23
+[#7]: https://github.com/mechanema/krixis/issues/7
+[#9]: https://github.com/mechanema/krixis/issues/9
+[#11]: https://github.com/mechanema/krixis/issues/11
+[#12]: https://github.com/mechanema/krixis/issues/12
+[#15]: https://github.com/mechanema/krixis/issues/15
+[#18]: https://github.com/mechanema/krixis/issues/18
+[#20]: https://github.com/mechanema/krixis/issues/20
+[#23]: https://github.com/mechanema/krixis/issues/23
 [ADR-0001]: ../adr/0001-orchestrator-durable-object.md
 [ADR-0002]: ../adr/0002-agent-loop-in-control-plane.md
 [ADR-0003]: ../adr/0003-authorize-triggers-at-ingress.md

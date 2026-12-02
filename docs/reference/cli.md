@@ -90,5 +90,5 @@ The specification lists a command of the `krixis` tool as one of the three sourc
 authenticates is open: [ADR-0003] leaves it to an ADR of its own. The [roadmap](../roadmap.md#mvp-scope) keeps this
 trigger out of the MVP.
 
-[#23]: https://github.com/mechanema/autourgos/issues/23
+[#23]: https://github.com/mechanema/krixis/issues/23
 [ADR-0003]: ../adr/0003-authorize-triggers-at-ingress.md

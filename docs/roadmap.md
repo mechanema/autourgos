@@ -24,6 +24,9 @@ its blockers or in a later one. The [dependency table](#dependency-table) lists 
 
 All three are accepted.
 
+[#33] adds three decisions on the agent loop: it lives in `krixis-agent`, a crate that builds for Wasm and native; model
+calls go through Cloudflare AI Gateway to the Anthropic Messages API; and the Anthropic key is stored in AI Gateway.
+
 ## MVP Scope
 
 The MVP is the smallest factory that opens a verified pull request a human can merge, and measures how well it does.
@@ -44,7 +47,7 @@ The MVP is the smallest factory that opens a verified pull request a human can m
 
 - Schedules and the command-line trigger. How the command-line tool authenticates is out of the scope of [ADR-0003].
 - More than one repository, and languages other than Rust.
-- Decision Model provider adapters and their per-provider calibration ([#8]). They come after phase 4 provides a
+- Decision Model provider adapters and their per-provider calibration ([#50]). They come after phase 4 provides a
   labelled set.
 - An existing coding harness inside the sandbox. [ADR-0002] reopens this option only if an evaluation shows the Coder
   needs it.
@@ -54,12 +57,12 @@ The MVP ends with phase 4. Nothing widens its scope before phase 4 reports its f
 
 ## Phases
 
-| Phase                                                         | Ends with                                                                        | Issues                                                     |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| [1. Walking skeleton](#phase-1-walking-skeleton)              | `krixis run --local` turns a fixture intent into a patch, offline, in CI         | [#19], [#18], [#8], [#9], [#10], [#11], [#12], [#6], [#23] |
-| [2. On Cloudflare](#phase-2-on-cloudflare-behind-the-ingress) | A label on an issue of a test repository produces a patch in R2                  | [#13], [#20], [#21], [#22]                                 |
-| [3. Security](#phase-3-security-and-the-first-pull-request)   | A label on an issue of the managed repository opens a pull request from the fork | [#15], [#7], [#14], [#16], [#17]                           |
-| [4. Evaluation](#phase-4-evaluation-harness)                  | One command replays the reference set and reports the metrics                    | No issue yet                                               |
+| Phase                                                         | Ends with                                                                        | Issues                                                                                        |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [1. Walking skeleton](#phase-1-walking-skeleton)              | `krixis run --local` turns a fixture intent into a patch, offline, in CI         | [#19], [#18], [#40], [#55], [#41], [#8], [#9], [#10], [#11], [#12], [#6], [#52], [#33], [#23] |
+| [2. On Cloudflare](#phase-2-on-cloudflare-behind-the-ingress) | A label on an issue of a test repository produces a patch in R2                  | [#13], [#20], [#21], [#22], [#51]                                                             |
+| [3. Security](#phase-3-security-and-the-first-pull-request)   | A label on an issue of the managed repository opens a pull request from the fork | [#15], [#7], [#14], [#16], [#17]                                                              |
+| [4. Evaluation](#phase-4-evaluation-harness)                  | One command replays the reference set and reports the metrics                    | [#34], [#50]                                                                                  |
 
 ### Phase 1: Walking Skeleton
 
@@ -69,12 +72,15 @@ the state machine pure so that the local runner can reuse it.
 
 **Work, in order:**
 
-1. Close the gaps in the run state machine ([#19]), then define the gate decision rules ([#18]).
+1. Close the gaps in the run state machine ([#19]) and define the gate decision rules ([#18]) in the specification.
+   Implement them in `krixis-core` ([#40]) and `krixis-policy` ([#41]), once `krixis-decider` uses the types of
+   `krixis-core` ([#55]).
 2. Build `krixis-decider` around its trait, with the mock decider and the fallback decider ([#8]).
 3. Build the deterministic gates in `krixis-policy`: scope and secrets ([#9]), the final diff ([#10]), the built-in
    forbidden paths ([#11]) and the argv allowlist ([#12]).
-4. Build `krixis-sandbox-agent` and `krixis-sandbox-client` ([#6]).
-5. Write the agent loop of [ADR-0002], fed by recorded LLM responses. No issue tracks it yet.
+4. Build `krixis-sandbox-agent` and `krixis-sandbox-client` ([#6]), then check the Container under `wrangler dev`
+   ([#52]).
+5. Write the agent loop of [ADR-0002] in `krixis-agent`, fed by recorded Anthropic Messages responses ([#33]).
 6. Wire the local runner: `krixis run --local <intent.json>` ([#23]).
 
 **Done when:**
@@ -87,17 +93,17 @@ the state machine pure so that the local runner can reuse it.
   submodule change, a change under `.git/` and a hard-coded secret ([#9], [#10], [#11]). An unlisted command is denied
   ([#12]).
 - Under `wrangler dev`, a run's Durable Object reaches the sandbox agent in a Container through `get_tcp_port`, with
-  internet access off ([#6]). `wrangler dev` runs the containers in a local Docker-compatible engine
+  internet access off ([#6], [#52]). `wrangler dev` runs the containers in a local Docker-compatible engine
   ([Containers local development]), so nothing is deployed.
 - CI checks the `wasm32-unknown-unknown` target for the Worker crates and the native target for the sandbox agent
   ([#6]).
 
-**Why this phase is large.** [#23] is blocked by [#6], [#8], [#9], [#10], [#11] and [#12], so all six close in this
-phase. Two of them reach past a local skeleton:
+**Why this phase is large.** [#23] is blocked by [#6], [#8], [#9], [#10], [#11], [#12], [#33], [#40] and [#41], so all
+of them close in this phase. Two of them reached past a local skeleton:
 
-- [#6] includes the Container side. `wrangler dev` checks it locally, as above.
-- [#8] includes provider adapters and calibration against a labelled set. Both need real providers and the reference
-  set of phase 4. See [open points](#risks-and-open-points).
+- [#6] includes the Container side. `wrangler dev` checks it locally, as above ([#52]).
+- [#8] included provider adapters and calibration against a labelled set. Both need real providers and the reference
+  set of phase 4, so they moved to [#50], and [#8] closed with the skeleton.
 
 ### Phase 2: On Cloudflare, Behind the Ingress
 
@@ -106,11 +112,13 @@ GitHub until phase 3.
 
 **Work, in order:**
 
-1. Build `krixis-ingress` ([#13], [ADR-0003]): signature check, event filter, sender check, then enqueue.
+1. Build `krixis-ingress` ([#13], [ADR-0003]): signature check, event filter, sender check, then enqueue. [#13] closed
+   with [ADR-0003], and no issue tracks the implementation yet.
 2. Put a Queue between the ingress and the orchestrator, with a deterministic `run_id` and a dead-letter queue ([#20]).
-3. Deploy the run's Durable Object ([ADR-0001]) with the agent loop calling a real LLM ([ADR-0002]), and the sandbox in
-   a Container ([#6]). No issue tracks the deployment yet.
+3. Deploy the run's Durable Object ([ADR-0001]) with the agent loop calling a real LLM through AI Gateway ([ADR-0002],
+   [#33]), and the sandbox in a Container ([#6]). No issue tracks the deployment yet.
 4. Respect the Worker limits in Wasm ([#21]) and offload large tool outputs to R2 ([#22]).
+5. Give the sandbox a controlled path to fetch the dependencies of a build ([#51]).
 
 **Done when:**
 
@@ -161,7 +169,7 @@ The factory acts on one real repository, as an outside contributor, under the op
 ### Phase 4: Evaluation Harness
 
 The harness measures the factory on a fixed set of reference issues, so that changes to prompts, rubrics, gates and
-models can be compared. No issue tracks it yet.
+models can be compared. [#34] tracks it.
 
 **Reference set.** Each reference issue holds:
 
@@ -191,7 +199,7 @@ executables, submodule changes and secrets ([#9], [#10], [#11]).
 
 **What it feeds:**
 
-- The labelled set that calibrates the thresholds of each Decision Model provider ([#8]).
+- The labelled set that calibrates the thresholds of each Decision Model provider ([#50]).
 - The evidence [ADR-0002] asks for before it reopens an existing coding harness for the Coder.
 - The baseline to beat before the scope grows past one repository.
 
@@ -217,44 +225,49 @@ Each target repository configures its own hard gates. No issue tracks this yet.
 ## Dependency Table
 
 Blockers come from the GitHub issue dependencies, checked on 2026-12-02. [#4] is closed and decided by [ADR-0001].
-[#5] is decided by [ADR-0002]. [#3] writes the specification that every phase implements.
+[#5] is decided by [ADR-0002]. [#39] split the workspace into its crates. [#3] writes the specification that every phase
+implements.
 
-| Issue | Topic                                      | Blocked by                            | Phase |
-| ----- | ------------------------------------------ | ------------------------------------- | ----- |
-| [#19] | Run state machine                          | [#4], [#5]                            | 1     |
-| [#18] | Gate decision rules                        | [#19]                                 | 1     |
-| [#8]  | `krixis-decider`                           | None                                  | 1     |
-| [#9]  | Scope and secrets as deterministic gates   | None                                  | 1     |
-| [#10] | Final diff gate                            | None                                  | 1     |
-| [#11] | Built-in forbidden paths                   | None                                  | 1     |
-| [#12] | Argv allowlist                             | None                                  | 1     |
-| [#6]  | Sandbox in a Container                     | [#5]                                  | 1     |
-| [#23] | Local mode                                 | [#6], [#8], [#9], [#10], [#11], [#12] | 1     |
-| [#13] | Ingress authorization                      | None                                  | 2     |
-| [#20] | Queue, `run_id` and deduplication          | [#13]                                 | 2     |
-| [#21] | Worker limits in Wasm                      | None                                  | 2     |
-| [#22] | Agent context in R2                        | [#5]                                  | 2     |
-| [#15] | Fork and GitHub App tokens                 | [#13]                                 | 3     |
-| [#7]  | Git credentials out of the sandbox         | [#5], [#15]                           | 3     |
-| [#14] | `managed_repositories` and daily write cap | [#15]                                 | 3     |
-| [#16] | Audit job, stuck-run detector, kill switch | [#14], [#20]                          | 3     |
-| [#17] | Tamper-evident audit trail and retention   | None                                  | 3     |
+| Issue | Topic                                          | Blocked by                                                 | State  | Phase |
+| ----- | ---------------------------------------------- | ---------------------------------------------------------- | ------ | ----- |
+| [#19] | Run state machine, in the specification        | [#4], [#5]                                                 | Closed | 1     |
+| [#18] | Gate decision rules, in the specification      | [#19]                                                      | Closed | 1     |
+| [#40] | Run state machine in `krixis-core`             | [#39]                                                      | Closed | 1     |
+| [#55] | Decider types from `krixis-core`               | None                                                       | Open   | 1     |
+| [#41] | Gate decision rules in `krixis-policy`         | [#39], [#40], [#55]                                        | Open   | 1     |
+| [#8]  | `krixis-decider`                               | [#39]                                                      | Closed | 1     |
+| [#9]  | Scope and secrets as deterministic gates       | [#39]                                                      | Open   | 1     |
+| [#10] | Final diff gate                                | [#39]                                                      | Open   | 1     |
+| [#11] | Built-in forbidden paths                       | [#39]                                                      | Open   | 1     |
+| [#12] | Argv allowlist                                 | [#39]                                                      | Open   | 1     |
+| [#6]  | Sandbox in a Container                         | [#5], [#39]                                                | Closed | 1     |
+| [#52] | Container check under `wrangler dev`           | None                                                       | Open   | 1     |
+| [#33] | Agent loop in `krixis-agent`                   | [#6], [#19], [#40]                                         | Open   | 1     |
+| [#23] | Local mode                                     | [#6], [#8], [#9], [#10], [#11], [#12], [#33], [#40], [#41] | Open   | 1     |
+| [#13] | Ingress authorization                          | None                                                       | Closed | 2     |
+| [#20] | Queue, `run_id` and deduplication              | [#13]                                                      | Open   | 2     |
+| [#21] | Worker limits in Wasm                          | None                                                       | Open   | 2     |
+| [#22] | Agent context in R2                            | [#5]                                                       | Open   | 2     |
+| [#51] | Sandbox egress through the controlled proxy    | None                                                       | Open   | 2     |
+| [#15] | Fork and GitHub App tokens                     | [#13]                                                      | Open   | 3     |
+| [#7]  | Git credentials out of the sandbox             | [#5], [#15]                                                | Open   | 3     |
+| [#14] | `managed_repositories` and daily write cap     | [#15]                                                      | Open   | 3     |
+| [#16] | Audit job, stuck-run detector, kill switch     | [#14], [#20]                                               | Open   | 3     |
+| [#17] | Tamper-evident audit trail and retention       | None                                                       | Open   | 3     |
+| [#34] | Evaluation harness                             | [#23]                                                      | Open   | 4     |
+| [#50] | Provider adapters and per-provider calibration | [#34]                                                      | Open   | 4     |
 
 **Work with no issue yet:**
 
-- the agent loop of [ADR-0002] (phase 1);
+- the `krixis-ingress` Worker: [#13] closed with [ADR-0003] (phase 2);
 - the deployment of the run's Durable Object, the Container and the storage on Cloudflare (phase 2);
-- the hard gates configured per repository (phase 1 to phase 3);
-- the evaluation harness and its reference set (phase 4).
+- the hard gates configured per repository (phase 1 to phase 3).
 
 ## Risks and Open Points
 
 - **Dependencies for cargo with internet off.** The sandbox starts with internet access off ([#6]). How it fetches
-  crates for builds and tests is open ([ADR-0002], open question 7). This can block the end of phase 2. Until it is
-  solved, a workaround is a target repository that vendors its dependencies or has none.
-- **Split [#8].** Its provider adapters and its calibration need real providers and the labelled set of phase 4, but
-  [#23] keeps [#8] in phase 1. Proposal: move these two criteria to a new issue owned by phase 4, so [#8] can close with
-  the skeleton.
+  crates for builds and tests is open ([#51]). This can block the end of phase 2. Until it is solved, a workaround is a
+  target repository that vendors its dependencies or has none.
 - **Role names on GitHub.** The ingress reads the sender's role, and [ADR-0003] leaves the exact role names to confirm.
   Until they are confirmed, phase 2 can rely on the static allow-list.
 - **Removing the label.** Whether removing `krixis/run` cancels a run is left open by [ADR-0003], [#16] and [#19].
@@ -289,25 +302,34 @@ Checked on 2026-12-02:
 [Dead Letter Queues]: https://developers.cloudflare.com/queues/configuration/dead-letter-queues/
 [v0.9.0]: https://github.com/cloudflare/workers-rs/releases/tag/v0.9.0
 [`container.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/container.rs
-[#3]: https://github.com/mechanema/autourgos/issues/3
-[#4]: https://github.com/mechanema/autourgos/issues/4
-[#5]: https://github.com/mechanema/autourgos/issues/5
-[#6]: https://github.com/mechanema/autourgos/issues/6
-[#7]: https://github.com/mechanema/autourgos/issues/7
-[#8]: https://github.com/mechanema/autourgos/issues/8
-[#9]: https://github.com/mechanema/autourgos/issues/9
-[#10]: https://github.com/mechanema/autourgos/issues/10
-[#11]: https://github.com/mechanema/autourgos/issues/11
-[#12]: https://github.com/mechanema/autourgos/issues/12
-[#13]: https://github.com/mechanema/autourgos/issues/13
-[#14]: https://github.com/mechanema/autourgos/issues/14
-[#15]: https://github.com/mechanema/autourgos/issues/15
-[#16]: https://github.com/mechanema/autourgos/issues/16
-[#17]: https://github.com/mechanema/autourgos/issues/17
-[#18]: https://github.com/mechanema/autourgos/issues/18
-[#19]: https://github.com/mechanema/autourgos/issues/19
-[#20]: https://github.com/mechanema/autourgos/issues/20
-[#21]: https://github.com/mechanema/autourgos/issues/21
-[#22]: https://github.com/mechanema/autourgos/issues/22
-[#23]: https://github.com/mechanema/autourgos/issues/23
-[#25]: https://github.com/mechanema/autourgos/issues/25
+[#3]: https://github.com/mechanema/krixis/issues/3
+[#4]: https://github.com/mechanema/krixis/issues/4
+[#5]: https://github.com/mechanema/krixis/issues/5
+[#6]: https://github.com/mechanema/krixis/issues/6
+[#7]: https://github.com/mechanema/krixis/issues/7
+[#8]: https://github.com/mechanema/krixis/issues/8
+[#9]: https://github.com/mechanema/krixis/issues/9
+[#10]: https://github.com/mechanema/krixis/issues/10
+[#11]: https://github.com/mechanema/krixis/issues/11
+[#12]: https://github.com/mechanema/krixis/issues/12
+[#13]: https://github.com/mechanema/krixis/issues/13
+[#14]: https://github.com/mechanema/krixis/issues/14
+[#15]: https://github.com/mechanema/krixis/issues/15
+[#16]: https://github.com/mechanema/krixis/issues/16
+[#17]: https://github.com/mechanema/krixis/issues/17
+[#18]: https://github.com/mechanema/krixis/issues/18
+[#19]: https://github.com/mechanema/krixis/issues/19
+[#20]: https://github.com/mechanema/krixis/issues/20
+[#21]: https://github.com/mechanema/krixis/issues/21
+[#22]: https://github.com/mechanema/krixis/issues/22
+[#23]: https://github.com/mechanema/krixis/issues/23
+[#25]: https://github.com/mechanema/krixis/issues/25
+[#33]: https://github.com/mechanema/krixis/issues/33
+[#34]: https://github.com/mechanema/krixis/issues/34
+[#39]: https://github.com/mechanema/krixis/issues/39
+[#40]: https://github.com/mechanema/krixis/issues/40
+[#41]: https://github.com/mechanema/krixis/issues/41
+[#50]: https://github.com/mechanema/krixis/issues/50
+[#51]: https://github.com/mechanema/krixis/issues/51
+[#52]: https://github.com/mechanema/krixis/issues/52
+[#55]: https://github.com/mechanema/krixis/issues/55

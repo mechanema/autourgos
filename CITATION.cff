@@ -13,5 +13,5 @@ abstract: >-
 keywords:
   - rust
 license: Apache-2.0
-repository-code: https://github.com/mechanema/autourgos
-url: https://github.com/mechanema/autourgos
+repository-code: https://github.com/mechanema/krixis
+url: https://github.com/mechanema/krixis
