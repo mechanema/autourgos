@@ -108,11 +108,14 @@ repos:
 - repo: https://github.com/rvben/rumdl-pre-commit
   rev: bbae6c7d03f733058116f922c835a7fd500ce30a # frozen: v0.3.10
   hooks:
+  # release-please writes CHANGELOG.md, with blank lines and line lengths that rumdl rejects.
   - id: rumdl-fmt
     name: "📝 rumdl / Markdown formatting"
+    exclude: ^CHANGELOG\.md$
     priority: 8
   - id: rumdl-check
     name: "✅ rumdl / Markdown linting"
+    exclude: ^CHANGELOG\.md$
     priority: 20
 # shuck check --fix applies only lint fixes: the second entry formats.
 - repo: https://github.com/ewhauser/shuck
