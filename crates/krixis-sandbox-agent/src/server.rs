@@ -1,0 +1,642 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The HTTP server of the agent: the routes of [`crate::protocol`].
+//!
+//! The server has no authentication. Inside a Cloudflare Container, only the Durable Object that
+//! owns the container reaches its ports, through `get_tcp_port`. As a local process, it listens
+//! on `127.0.0.1` by default.
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+
+use crate::diff::{DiffError, Differ};
+use crate::jobs::{JobError, JobLimits, Jobs};
+use crate::protocol::{
+    self, BaselineResponse, DiffRequest, ErrorBody, ErrorCode, ExecRequest, HealthResponse, JobId,
+    JobStatus, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+};
+use crate::workspace::{Workspace, WorkspaceError};
+
+/// The settings of one agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentConfig {
+    /// The address the server listens on.
+    pub listen: SocketAddr,
+    /// The workspace directory: every path of a request is relative to it.
+    pub workspace: PathBuf,
+    /// A directory of the agent outside the workspace: it holds the Git directory of the diff
+    /// baseline.
+    pub state_dir: PathBuf,
+    /// The limits of the jobs.
+    pub jobs: JobLimits,
+    /// How many bytes a read returns when the request sets no limit.
+    pub default_read_limit: u64,
+    /// The largest read limit a request may set.
+    pub max_read_limit: u64,
+    /// The largest request body, in bytes.
+    pub max_body: usize,
+    /// The largest patch when the request sets no limit.
+    pub default_diff_limit: u64,
+    /// The largest patch limit a request may set.
+    pub max_diff_limit: u64,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            workspace: PathBuf::from("/workspace"),
+            state_dir: PathBuf::from("/var/lib/krixis-sandbox"),
+            jobs: JobLimits::default(),
+            default_read_limit: 1024 * 1024,
+            max_read_limit: 8 * 1024 * 1024,
+            max_body: 16 * 1024 * 1024,
+            default_diff_limit: 16 * 1024 * 1024,
+            max_diff_limit: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// Why the server could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// The workspace could not be opened.
+    #[error("cannot open the workspace {path:?}: {source}")]
+    Workspace {
+        /// The workspace directory.
+        path: PathBuf,
+        /// The error.
+        #[source]
+        source: io::Error,
+    },
+    /// The state directory could not be created.
+    #[error("cannot create the state directory {path:?}: {source}")]
+    StateDir {
+        /// The state directory.
+        path: PathBuf,
+        /// The error.
+        #[source]
+        source: io::Error,
+    },
+    /// The server could not listen or serve.
+    #[error("cannot serve on {listen}: {source}")]
+    Listen {
+        /// The address.
+        listen: SocketAddr,
+        /// The error.
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// The shared state of the handlers.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    boot_id: Arc<str>,
+    workspace: Arc<Workspace>,
+    differ: Differ,
+    jobs: Jobs,
+    config: AgentConfig,
+}
+
+impl AppState {
+    /// Opens the workspace and creates the state directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServeError::Workspace`] or [`ServeError::StateDir`].
+    pub fn new(config: AgentConfig) -> Result<Self, ServeError> {
+        let workspace =
+            Workspace::open(&config.workspace).map_err(|source| ServeError::Workspace {
+                path: config.workspace.clone(),
+                source,
+            })?;
+        std::fs::create_dir_all(&config.state_dir).map_err(|source| ServeError::StateDir {
+            path: config.state_dir.clone(),
+            source,
+        })?;
+        let boot_id: Arc<str> = Arc::from(new_boot_id());
+        let differ = Differ::new(&config.state_dir, workspace.root());
+        let jobs = Jobs::new(config.jobs.clone(), Arc::clone(&boot_id));
+        Ok(Self {
+            inner: Arc::new(Inner {
+                boot_id,
+                workspace: Arc::new(workspace),
+                differ,
+                jobs,
+                config,
+            }),
+        })
+    }
+
+    /// The boot id of this agent.
+    pub fn boot_id(&self) -> &str {
+        &self.inner.boot_id
+    }
+}
+
+/// A boot id: the start time in nanoseconds and the process id, in hexadecimal.
+fn new_boot_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:x}-{:x}", std::process::id())
+}
+
+/// The routes of the agent.
+pub fn router(state: AppState) -> Router {
+    let max_body = state.inner.config.max_body;
+    Router::new()
+        .route(protocol::HEALTH, get(health))
+        .route(protocol::EXEC, post(exec))
+        .route(
+            &format!("{}/{{job_id}}", protocol::JOBS),
+            get(job_status).delete(job_delete),
+        )
+        .route(protocol::READ, post(read_file))
+        .route(protocol::WRITE, post(write_file))
+        .route(protocol::BASELINE, post(baseline))
+        .route(protocol::DIFF, post(diff))
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(max_body))
+        .with_state(state)
+}
+
+/// Serves the agent until SIGTERM or SIGINT.
+///
+/// # Errors
+///
+/// Returns a [`ServeError`] when the state cannot be built, or the server cannot listen.
+pub async fn serve(config: AgentConfig) -> Result<(), ServeError> {
+    let listen = config.listen;
+    let state = AppState::new(config)?;
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|source| ServeError::Listen { listen, source })?;
+    tracing::info!(%listen, boot_id = state.boot_id(), "sandbox agent listening");
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|source| ServeError::Listen { listen, source })
+}
+
+async fn shutdown_signal() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "cannot listen for SIGTERM");
+                core::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+    tracing::info!("shutting down");
+}
+
+/// An error answer, before the boot id is added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ApiError {
+    code: ErrorCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<WorkspaceError> for ApiError {
+    fn from(err: WorkspaceError) -> Self {
+        let code = match err {
+            WorkspaceError::InvalidPath { .. } => ErrorCode::InvalidPath,
+            WorkspaceError::OutsideWorkspace(_) => ErrorCode::OutsideWorkspace,
+            WorkspaceError::NotFound { .. } => ErrorCode::NotFound,
+            WorkspaceError::Io { .. } => ErrorCode::Io,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl From<JobError> for ApiError {
+    fn from(err: JobError) -> Self {
+        let code = match err {
+            JobError::InvalidRequest(_) => ErrorCode::InvalidRequest,
+            JobError::NotFound(_) => ErrorCode::JobNotFound,
+            JobError::Conflict(_) => ErrorCode::JobConflict,
+            JobError::TooMany(_) => ErrorCode::TooManyJobs,
+            JobError::Spawn { .. } => ErrorCode::SpawnFailed,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl From<DiffError> for ApiError {
+    fn from(err: DiffError) -> Self {
+        let code = match err {
+            DiffError::NoBaseline => ErrorCode::NoBaseline,
+            DiffError::TooLarge(_) => ErrorCode::PatchTooLarge,
+            DiffError::Git { .. } => ErrorCode::DiffFailed,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let code = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ErrorCode::PayloadTooLarge
+        } else {
+            ErrorCode::InvalidRequest
+        };
+        Self::new(code, rejection.body_text())
+    }
+}
+
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
+        Self::new(ErrorCode::InvalidRequest, rejection.body_text())
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self::new(ErrorCode::InvalidRequest, rejection.body_text())
+    }
+}
+
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(err: tokio::task::JoinError) -> Self {
+        Self::new(
+            ErrorCode::Io,
+            format!("the file operation did not complete: {err}"),
+        )
+    }
+}
+
+/// Turns the result of a handler into an answer: JSON, or an [`ErrorBody`] with the boot id.
+fn respond<T: Serialize>(state: &AppState, result: Result<T, ApiError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(err) => error_response(state, err),
+    }
+}
+
+fn error_response(state: &AppState, err: ApiError) -> Response {
+    if err.code.status() >= 500 {
+        tracing::error!(code = ?err.code, message = %err.message, "request failed");
+    } else {
+        tracing::debug!(code = ?err.code, message = %err.message, "request refused");
+    }
+    let status =
+        StatusCode::from_u16(err.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = ErrorBody {
+        code: err.code,
+        message: err.message,
+        boot_id: state.boot_id().to_owned(),
+    };
+    (status, Json(body)).into_response()
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        version: crate::VERSION.to_owned(),
+        boot_id: state.boot_id().to_owned(),
+    })
+}
+
+async fn exec(
+    State(state): State<AppState>,
+    request: Result<Json<ExecRequest>, JsonRejection>,
+) -> Response {
+    let result = async {
+        let Json(request) = request?;
+        let workspace = Arc::clone(&state.inner.workspace);
+        let cwd = request.cwd.clone();
+        let cwd =
+            tokio::task::spawn_blocking(move || workspace.resolve_dir(cwd.as_deref())).await??;
+        Ok::<JobStatus, ApiError>(state.inner.jobs.start(&request, cwd).await?)
+    }
+    .await;
+    respond(&state, result)
+}
+
+/// The query of a job status.
+#[derive(Debug, Default, Deserialize)]
+struct WaitQuery {
+    #[serde(default)]
+    wait_ms: u64,
+}
+
+async fn job_status(
+    State(state): State<AppState>,
+    job_id: Result<Path<JobId>, PathRejection>,
+    query: Result<Query<WaitQuery>, QueryRejection>,
+) -> Response {
+    let result = async {
+        let Path(job_id) = job_id?;
+        let Query(query) = query?;
+        Ok(state.inner.jobs.status(&job_id, query.wait_ms).await?)
+    }
+    .await;
+    respond(&state, result)
+}
+
+async fn job_delete(
+    State(state): State<AppState>,
+    job_id: Result<Path<JobId>, PathRejection>,
+) -> Response {
+    let result = async {
+        let Path(job_id) = job_id?;
+        Ok(state.inner.jobs.delete(&job_id).await?)
+    }
+    .await;
+    respond(&state, result)
+}
+
+async fn read_file(
+    State(state): State<AppState>,
+    request: Result<Json<ReadRequest>, JsonRejection>,
+) -> Response {
+    let result = async {
+        let Json(request) = request?;
+        let config = &state.inner.config;
+        let max_bytes = request.max_bytes.unwrap_or(config.default_read_limit);
+        if max_bytes > config.max_read_limit {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                format!("max_bytes must be at most {}", config.max_read_limit),
+            ));
+        }
+        let workspace = Arc::clone(&state.inner.workspace);
+        let response: ReadResponse =
+            tokio::task::spawn_blocking(move || workspace.read(&request.path, max_bytes)).await??;
+        Ok(response)
+    }
+    .await;
+    respond(&state, result)
+}
+
+async fn write_file(
+    State(state): State<AppState>,
+    request: Result<Json<WriteRequest>, JsonRejection>,
+) -> Response {
+    let result = async {
+        let Json(request) = request?;
+        let bytes = request
+            .content
+            .to_bytes()
+            .map_err(|err| ApiError::new(ErrorCode::InvalidRequest, err.to_string()))?;
+        let workspace = Arc::clone(&state.inner.workspace);
+        let response: WriteResponse =
+            tokio::task::spawn_blocking(move || workspace.write(&request.path, &bytes)).await??;
+        Ok(response)
+    }
+    .await;
+    respond(&state, result)
+}
+
+async fn baseline(State(state): State<AppState>) -> Response {
+    let result = async {
+        let tree = state.inner.differ.record_baseline().await?;
+        Ok(BaselineResponse {
+            boot_id: state.boot_id().to_owned(),
+            tree,
+        })
+    }
+    .await;
+    respond(&state, result)
+}
+
+async fn diff(
+    State(state): State<AppState>,
+    request: Result<Json<DiffRequest>, JsonRejection>,
+) -> Response {
+    let result = async {
+        let Json(request) = request?;
+        let config = &state.inner.config;
+        let max_bytes = request.max_bytes.unwrap_or(config.default_diff_limit);
+        if max_bytes > config.max_diff_limit {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                format!("max_bytes must be at most {}", config.max_diff_limit),
+            ));
+        }
+        Ok(state.inner.differ.diff(max_bytes).await?)
+    }
+    .await;
+    match result {
+        Ok(patch) => (
+            [(header::CONTENT_TYPE, protocol::PATCH_CONTENT_TYPE)],
+            Bytes::from(patch),
+        )
+            .into_response(),
+        Err(err) => error_response(&state, err),
+    }
+}
+
+async fn not_found(State(state): State<AppState>) -> Response {
+    error_response(&state, ApiError::new(ErrorCode::NotFound, "no such route"))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt as _;
+    use serde_json::{Value, json};
+    use similar_asserts::assert_eq;
+    use tempfile::TempDir;
+    use tower::ServiceExt as _;
+
+    use super::{AgentConfig, AppState, router};
+
+    struct Fixture {
+        _dirs: (TempDir, TempDir),
+        router: axum::Router,
+        boot_id: String,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let workspace = tempfile::tempdir().expect("should create the workspace");
+            let state_dir = tempfile::tempdir().expect("should create the state directory");
+            let state = AppState::new(AgentConfig {
+                workspace: workspace.path().to_path_buf(),
+                state_dir: state_dir.path().to_path_buf(),
+                ..AgentConfig::default()
+            })
+            .expect("should build the state");
+            Self {
+                boot_id: state.boot_id().to_owned(),
+                router: router(state),
+                _dirs: (workspace, state_dir),
+            }
+        }
+
+        async fn call(
+            &self,
+            method: Method,
+            uri: &str,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                .expect("should build the request");
+            let response = self
+                .router
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("should answer");
+            let status = response.status();
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("should read the body")
+                .to_bytes();
+            let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, value)
+        }
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_boot_id() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture.call(Method::GET, "/v1/health", None).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["boot_id"], json!(fixture.boot_id));
+        assert_eq!(body["version"], json!(crate::VERSION));
+    }
+
+    #[tokio::test]
+    async fn errors_carry_a_code_and_the_boot_id() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture
+            .call(
+                Method::POST,
+                "/v1/files/read",
+                Some(json!({"path": "../etc/passwd"})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_path"));
+        assert_eq!(body["boot_id"], json!(fixture.boot_id));
+    }
+
+    #[tokio::test]
+    async fn malformed_json_is_an_invalid_request() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture
+            .call(
+                Method::POST,
+                "/v1/exec",
+                Some(json!({"argv": "not a list"})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_request"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_job_is_job_not_found() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture.call(Method::GET, "/v1/jobs/missing", None).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], json!("job_not_found"));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_job_id_is_an_invalid_request() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture.call(Method::GET, "/v1/jobs/a.b", None).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_request"));
+    }
+
+    #[tokio::test]
+    async fn exec_refuses_a_working_directory_outside() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture
+            .call(
+                Method::POST,
+                "/v1/exec",
+                Some(json!({"job_id": "j", "argv": ["true"], "cwd": "/", "timeout_ms": 1000})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_path"));
+    }
+
+    #[tokio::test]
+    async fn read_refuses_a_limit_above_the_maximum() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture
+            .call(
+                Method::POST,
+                "/v1/files/read",
+                Some(json!({"path": "a", "max_bytes": u64::MAX})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_request"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_route_is_not_found() {
+        let fixture = Fixture::new();
+
+        let (status, body) = fixture.call(Method::GET, "/v2/anything", None).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], json!("not_found"));
+    }
+}

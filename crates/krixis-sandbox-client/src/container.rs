@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Cloudflare Container of the sandbox, from the run's Durable Object.
+//!
+//! `workers-rs` v0.9.0 exposes the container of a Durable Object as [`worker::Container`], from
+//! `State::container`. The container starts with [`SANDBOX_STARTUP`]: internet access off, and an
+//! explicit entrypoint. The client then reaches the agent through `get_tcp_port`.
+//!
+//! The entrypoint is always set. Startup options without one would send an empty entrypoint to
+//! the runtime, since the `workers-rs` options always carry the field.
+//!
+//! With internet access off, the container reaches no host. An outbound intercept, which would let
+//! a build reach a controlled proxy, has no API in `workers-rs` v0.9.0 (ADR-0002).
+
+use worker::js_sys::Uint8Array;
+use worker::{Container, ContainerStartupOptions, Fetcher, Headers, Request, RequestInit};
+
+use crate::client::ClientError;
+use crate::transport::{HttpRequest, HttpResponse, Method, Transport, TransportError};
+
+/// The port the agent listens on, in the container.
+pub const AGENT_PORT: u16 = 8080;
+
+/// The host name of the requests to the agent. The container port ignores it.
+pub const AGENT_HOST: &str = "sandbox";
+
+/// The agent binary in the container image.
+pub const AGENT_BINARY: &str = "/usr/local/bin/krixis-sandbox-agent";
+
+/// The entrypoint of the container: `tini` as process 1, so that signals reach the agent and
+/// orphaned processes are reaped. It must match the `ENTRYPOINT` of the container image,
+/// `crates/krixis-sandbox-agent/Dockerfile`.
+pub const AGENT_ENTRYPOINT: [&str; 9] = [
+    "/usr/bin/tini",
+    "--",
+    AGENT_BINARY,
+    "--listen",
+    "0.0.0.0:8080",
+    "--workspace",
+    "/workspace",
+    "--state-dir",
+    "/var/lib/krixis-sandbox",
+];
+
+/// How a sandbox container starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupPolicy {
+    /// The command of the container.
+    pub entrypoint: &'static [&'static str],
+    /// Whether the container may reach the internet.
+    pub enable_internet: bool,
+}
+
+/// The startup of every sandbox container: the agent, with internet access off.
+pub const SANDBOX_STARTUP: StartupPolicy = StartupPolicy {
+    entrypoint: &AGENT_ENTRYPOINT,
+    enable_internet: false,
+};
+
+// The build fails if the sandbox ever starts with internet access.
+const _: () = assert!(
+    !SANDBOX_STARTUP.enable_internet,
+    "the sandbox must start with enable_internet(false)"
+);
+
+impl StartupPolicy {
+    /// The startup options of `workers-rs`. Only callable in the Workers runtime.
+    pub fn to_options(&self) -> ContainerStartupOptions {
+        let mut options = ContainerStartupOptions::new();
+        options.set_entrypoint(self.entrypoint);
+        options.enable_internet(self.enable_internet);
+        options
+    }
+}
+
+/// Starts the container with [`SANDBOX_STARTUP`] unless it runs. Returns whether it started it.
+///
+/// A container that already runs keeps the options it started with: the run's Durable Object
+/// starts its container only through this function.
+///
+/// # Errors
+///
+/// Returns [`ClientError::Container`] when the runtime refuses to start the container.
+pub fn ensure_started(container: &Container) -> Result<bool, ClientError> {
+    if container.running() {
+        return Ok(false);
+    }
+    container
+        .start(Some(SANDBOX_STARTUP.to_options()))
+        .map_err(|err| ClientError::Container(format!("cannot start the container: {err}")))?;
+    Ok(true)
+}
+
+/// The transport to the agent in the container of a Durable Object, through `get_tcp_port`.
+#[derive(Debug, Clone)]
+pub struct ContainerTransport {
+    port: Fetcher,
+}
+
+impl ContainerTransport {
+    /// Opens the agent port of the container.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::Container`] when the runtime refuses the port.
+    pub fn connect(container: &Container) -> Result<Self, ClientError> {
+        let port = container
+            .get_tcp_port(AGENT_PORT)
+            .map_err(|err| ClientError::Container(format!("cannot open the agent port: {err}")))?;
+        Ok(Self { port })
+    }
+
+    async fn fetch(&self, request: HttpRequest) -> worker::Result<HttpResponse> {
+        let mut init = RequestInit::new();
+        init.with_method(match request.method {
+            Method::Get => worker::Method::Get,
+            Method::Post => worker::Method::Post,
+            Method::Delete => worker::Method::Delete,
+        });
+        if let Some(body) = request.body {
+            let headers = Headers::new();
+            headers.set("content-type", "application/json")?;
+            init.with_headers(headers);
+            init.with_body(Some(Uint8Array::from(body.as_slice()).into()));
+        }
+        let url = format!("http://{AGENT_HOST}{}", request.path);
+        let mut response = self
+            .port
+            .fetch_request(Request::new_with_init(&url, &init)?)
+            .await?;
+        Ok(HttpResponse {
+            status: response.status_code(),
+            body: response.bytes().await?,
+        })
+    }
+}
+
+impl Transport for ContainerTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        self.fetch(request)
+            .await
+            .map_err(|err| TransportError(err.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use similar_asserts::assert_eq;
+
+    use super::{AGENT_ENTRYPOINT, AGENT_PORT, SANDBOX_STARTUP, StartupPolicy};
+
+    #[test]
+    fn sandbox_containers_start_the_agent_without_internet() {
+        assert_eq!(
+            SANDBOX_STARTUP,
+            StartupPolicy {
+                entrypoint: &AGENT_ENTRYPOINT,
+                enable_internet: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_entrypoint_listens_on_the_agent_port() {
+        let listen = format!("0.0.0.0:{AGENT_PORT}");
+
+        assert!(
+            AGENT_ENTRYPOINT
+                .windows(2)
+                .any(|w| w == ["--listen", listen.as_str()]),
+            "the agent should listen on {listen}"
+        );
+    }
+
+    #[test]
+    fn the_entrypoint_matches_the_container_image() {
+        let dockerfile = include_str!("../../krixis-sandbox-agent/Dockerfile");
+        let entrypoint = dockerfile
+            .lines()
+            .find_map(|line| line.strip_prefix("ENTRYPOINT "))
+            .expect("the Dockerfile should have an ENTRYPOINT");
+
+        let image: Vec<String> =
+            serde_json::from_str(entrypoint).expect("the ENTRYPOINT should be a JSON array");
+
+        assert_eq!(image, AGENT_ENTRYPOINT.map(str::to_owned).to_vec());
+    }
+}

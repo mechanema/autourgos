@@ -3,4 +3,35 @@
 
 //! HTTP server that runs inside the sandbox Container of a run.
 //!
+//! The `workers-rs` `Container` has no `exec`: the agent runs commands and file operations for
+//! the run's Durable Object, which reaches it through `get_tcp_port`. It exposes exec (argv,
+//! working directory, timeout, output limits), read, write and diff. See [`protocol`].
+//!
+//! - [`workspace`] resolves every path to its real path, symbolic links included, and refuses the
+//!   paths that lead outside the workspace.
+//! - [`jobs`] runs each command as a job that the caller starts, then polls.
+//! - [`diff`] computes the binary-safe patch of the workspace from a baseline.
+//!
+//! The sandbox holds no credential, and the agent adds none: a job gets an empty environment,
+//! except the variables of [`jobs::INHERITED_ENV`].
+//!
+//! Without its default `server` feature, the crate holds only [`protocol`], which builds for
+//! `wasm32-unknown-unknown`: `krixis-sandbox-client` uses it from the run's Durable Object.
+//!
 //! Target: native.
+
+pub mod protocol;
+
+#[cfg(feature = "server")]
+pub mod cli;
+#[cfg(feature = "server")]
+pub mod diff;
+#[cfg(feature = "server")]
+pub mod jobs;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "server")]
+pub mod workspace;
+
+/// The version of the agent.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
