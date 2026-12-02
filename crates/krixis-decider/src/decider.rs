@@ -5,17 +5,19 @@
 
 use core::future::Future;
 
+use krixis_core::decision::ProviderRef;
+
+use crate::answers::ModelAnswers;
 use crate::canonical::CanonicalJsonError;
 use crate::context::Context;
 use crate::fallback::TransportError;
-use crate::record::{DecisionRecord, Provider};
 use crate::rubric::Rubric;
 
 /// A failed decision. It is not an answer: the run gets `CommandFailed`, and the command retries
 /// apply (`docs/specification.md`, section 7, "Answers").
 ///
 /// An unreadable answer is not an error: it is a
-/// [`Response::Unreadable`](crate::Response::Unreadable) in the record.
+/// [`Response::Unreadable`](crate::Response::Unreadable) in the answers.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DecideError {
@@ -40,7 +42,7 @@ pub enum DecideError {
 /// requirement on a decider: the Worker and a single-threaded local runner can both await it.
 pub trait Decider {
     /// Returns the provider, the model and the model version that answer.
-    fn provider(&self) -> &Provider;
+    fn provider(&self) -> &ProviderRef;
 
     /// Asks the questions of `rubric` about `context`.
     ///
@@ -52,5 +54,5 @@ pub trait Decider {
         &self,
         rubric: &Rubric,
         context: &Context,
-    ) -> impl Future<Output = Result<DecisionRecord, DecideError>>;
+    ) -> impl Future<Output = Result<ModelAnswers, DecideError>>;
 }

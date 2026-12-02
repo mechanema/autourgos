@@ -3,9 +3,10 @@
 
 //! Tests of the mock decider, through the `Decider` trait.
 
+use krixis_core::decision::{Answer, ProviderRef, Score};
 use krixis_decider::{
-    Answer, CacheKey, Confidence, Context, Decider, DecisionRecord, MockDecider, Provider,
-    QuestionId, Response, Rubric, Score, UnreadableReason,
+    CacheKey, Confidence, Context, Decider, MockDecider, ModelAnswers, QuestionId, Response,
+    Rubric, UnreadableReason,
 };
 use serde_json::json;
 use similar_asserts::assert_eq;
@@ -48,12 +49,12 @@ fn score(value: f64) -> Answer {
 }
 
 /// Runs any decider, as the run's Durable Object and the local runner do.
-fn decide(decider: &impl Decider, rubric: &Rubric) -> DecisionRecord {
+fn decide(decider: &impl Decider, rubric: &Rubric) -> ModelAnswers {
     pollster::block_on(decider.decide(rubric, &context())).expect("decision should succeed")
 }
 
-fn responses(record: &DecisionRecord) -> Vec<(&str, Response)> {
-    record
+fn responses(answers: &ModelAnswers) -> Vec<(&str, Response)> {
+    answers
         .answers
         .iter()
         .map(|answer| (answer.question.as_str(), answer.response))
@@ -65,14 +66,14 @@ fn a_meeting_mock_meets_every_question_at_its_confidence() {
     let decider = MockDecider::meeting(confidence(0.95));
     let rubric = triage_rubric();
 
-    let record = decide(&decider, &rubric);
+    let answers = decide(&decider, &rubric);
 
     let answered = |answer| Response::Answered {
         answer,
         confidence: confidence(0.95),
     };
     assert_eq!(
-        responses(&record),
+        responses(&answers),
         [
             ("TRIAGE-01", answered(Answer::Predicate(false))),
             ("TRIAGE-02", answered(Answer::Predicate(true))),
@@ -80,11 +81,11 @@ fn a_meeting_mock_meets_every_question_at_its_confidence() {
             ("TRIAGE-04", answered(score(3.0))),
         ]
     );
-    assert_eq!(record.gate, rubric.gate);
-    assert_eq!(record.rubric_version, rubric.version);
-    assert_eq!(record.provider, Provider::new("mock", "mock", "1"));
+    assert_eq!(answers.gate, rubric.gate);
+    assert_eq!(answers.rubric_version, rubric.version);
+    assert_eq!(answers.provider, ProviderRef::new("mock", "mock", "1"));
     assert_eq!(
-        record.cache_key,
+        answers.cache_key,
         CacheKey::compute(decider.provider(), &rubric, &context())
             .expect("cache key should compute")
     );
@@ -92,14 +93,14 @@ fn a_meeting_mock_meets_every_question_at_its_confidence() {
 
 #[test]
 fn a_silent_mock_leaves_every_question_without_an_answer() {
-    let record = decide(&MockDecider::silent(), &triage_rubric());
+    let answers = decide(&MockDecider::silent(), &triage_rubric());
 
     assert!(
-        record
+        answers
             .answers
             .iter()
             .all(|answer| answer.response == Response::unreadable(UnreadableReason::Missing)),
-        "every answer should be missing: {record:?}"
+        "every answer should be missing: {answers:?}"
     );
 }
 
@@ -114,10 +115,10 @@ fn scripted_responses_follow_the_rules_of_unreadable_answers() {
         .with_answer(id("TRIAGE-04"), score(2.5), confidence(0.70))
         .with_answer(id("PLAN-01"), Answer::Predicate(true), confidence(0.99));
 
-    let record = decide(&decider, &triage_rubric());
+    let answers = decide(&decider, &triage_rubric());
 
     assert_eq!(
-        responses(&record),
+        responses(&answers),
         [
             (
                 "TRIAGE-01",
@@ -143,25 +144,25 @@ fn scripted_responses_follow_the_rules_of_unreadable_answers() {
 }
 
 #[test]
-fn the_provider_goes_into_the_record_and_the_cache_key() {
+fn the_provider_goes_into_the_answers_and_the_cache_key() {
     let rubric = triage_rubric();
     let default = decide(&MockDecider::silent(), &rubric);
-    let provider = Provider::new("mock", "mock", "2");
+    let provider = ProviderRef::new("mock", "mock", "2");
 
-    let record = decide(
+    let answers = decide(
         &MockDecider::silent().with_provider(provider.clone()),
         &rubric,
     );
 
-    assert_eq!(record.provider, provider);
+    assert_eq!(answers.provider, provider);
     assert_ne!(
-        record.cache_key, default.cache_key,
+        answers.cache_key, default.cache_key,
         "a new model version should change the cache key"
     );
 }
 
 #[test]
-fn the_record_serializes_with_the_fields_of_the_specification() {
+fn the_answers_serialize_with_one_record_per_question() {
     let rubric: Rubric = serde_json::from_value(json!({
         "gate": "tool_watchdog",
         "version": 1,
@@ -171,9 +172,9 @@ fn the_record_serializes_with_the_fields_of_the_specification() {
         }]
     }))
     .expect("rubric should deserialize");
-    let record = decide(&MockDecider::meeting(confidence(0.95)), &rubric);
+    let answers = decide(&MockDecider::meeting(confidence(0.95)), &rubric);
 
-    let value = serde_json::to_value(&record).expect("record should serialize");
+    let value = serde_json::to_value(&answers).expect("answers should serialize");
 
     assert_eq!(
         value,
@@ -181,22 +182,18 @@ fn the_record_serializes_with_the_fields_of_the_specification() {
             "gate": "tool_watchdog",
             "rubric_version": 1,
             "provider": {"name": "mock", "model": "mock", "model_version": "1"},
-            "cache_key": record.cache_key.as_str(),
+            "cache_key": answers.cache_key.as_str(),
             "answers": [{
                 "question": "WATCH-01",
                 "blocking": true,
                 "kind": "predicate",
                 "expected": true,
-                "response": {
-                    "status": "answered",
-                    "answer": {"kind": "predicate", "value": true},
-                    "confidence": 0.95
-                }
+                "response": {"status": "answered", "answer": true, "confidence": 0.95}
             }]
         })
     );
     assert_eq!(
-        serde_json::from_value::<DecisionRecord>(value).expect("record should deserialize"),
-        record
+        serde_json::from_value::<ModelAnswers>(value).expect("answers should deserialize"),
+        answers
     );
 }

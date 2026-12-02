@@ -5,10 +5,12 @@
 
 use alloc::collections::BTreeMap;
 
+use krixis_core::decision::{Answer, ProviderRef};
+
+use crate::answers::{Confidence, ModelAnswers, Response, UnreadableReason};
 use crate::cache_key::CacheKey;
 use crate::context::Context;
 use crate::decider::{DecideError, Decider};
-use crate::record::{Answer, Confidence, DecisionRecord, Provider, Response, UnreadableReason};
 use crate::rubric::{QuestionId, Rubric};
 
 /// A decider that answers from a script, with no model and no network.
@@ -40,17 +42,17 @@ use crate::rubric::{QuestionId, Rubric};
 ///     .with_unreadable(watch.clone(), UnreadableReason::Refused);
 ///
 /// let context = Context::new().with_section("command", "cargo test");
-/// let record = pollster::block_on(decider.decide(&rubric, &context))?;
+/// let answers = pollster::block_on(decider.decide(&rubric, &context))?;
 ///
 /// assert_eq!(
-///     record.response(&watch),
+///     answers.response(&watch),
 ///     Some(&Response::unreadable(UnreadableReason::Refused))
 /// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct MockDecider {
-    provider: Provider,
+    provider: ProviderRef,
     default: Option<Confidence>,
     script: BTreeMap<QuestionId, Scripted>,
 }
@@ -77,7 +79,7 @@ impl MockDecider {
 
     fn with_default(default: Option<Confidence>) -> Self {
         Self {
-            provider: Provider::new("mock", "mock", "1"),
+            provider: ProviderRef::new("mock", "mock", "1"),
             default,
             script: BTreeMap::new(),
         }
@@ -85,7 +87,7 @@ impl MockDecider {
 
     /// Returns the mock with `provider` as its provider.
     #[must_use]
-    pub fn with_provider(mut self, provider: Provider) -> Self {
+    pub fn with_provider(mut self, provider: ProviderRef) -> Self {
         self.provider = provider;
         self
     }
@@ -112,7 +114,7 @@ impl MockDecider {
 }
 
 impl Decider for MockDecider {
-    fn provider(&self) -> &Provider {
+    fn provider(&self) -> &ProviderRef {
         &self.provider
     }
 
@@ -120,22 +122,20 @@ impl Decider for MockDecider {
         &self,
         rubric: &Rubric,
         context: &Context,
-    ) -> Result<DecisionRecord, DecideError> {
+    ) -> Result<ModelAnswers, DecideError> {
         let cache_key = CacheKey::compute(&self.provider, rubric, context)?;
-        Ok(DecisionRecord::new(
+        Ok(ModelAnswers::new(
             rubric,
             &self.provider,
             cache_key,
             |question| match (self.script.get(&question.id), self.default) {
                 (Some(Scripted::Answer(answer, confidence)), _) => {
-                    Response::read(question.expectation, *answer, *confidence)
+                    Response::read(question.kind, *answer, *confidence)
                 }
                 (Some(Scripted::Unreadable(reason)), _) => Response::unreadable(*reason),
-                (None, Some(confidence)) => Response::read(
-                    question.expectation,
-                    Answer::meeting(question.expectation),
-                    confidence,
-                ),
+                (None, Some(confidence)) => {
+                    Response::read(question.kind, Answer::meeting(question.kind), confidence)
+                }
                 (None, None) => Response::unreadable(UnreadableReason::Missing),
             },
         ))

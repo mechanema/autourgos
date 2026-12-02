@@ -8,15 +8,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
 
+use krixis_core::decision::{ProviderRef, QuestionKind};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::answers::{ModelAnswers, Response, UnreadableReason};
 use crate::cache_key::CacheKey;
 use crate::context::Context;
 use crate::decider::{DecideError, Decider};
 use crate::reading::{ANSWER, CONFIDENCE, NO, Reply, SCORES, YES};
-use crate::record::{DecisionRecord, Provider, Response, UnreadableReason};
-use crate::rubric::{Expectation, Rubric};
+use crate::rubric::Rubric;
 
 /// The instructions of the fallback decider's model. They hold no untrusted text.
 const SYSTEM: &str = "\
@@ -63,7 +64,7 @@ impl TransportError {
 /// One call to a generative model, with constrained decoding on a JSON Schema.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GenerationRequest {
-    /// The model to call: the model name of the decider's [`Provider`].
+    /// The model to call: the model name of the decider's [`ProviderRef`].
     pub model: String,
     /// The instructions of the decider. They hold no untrusted text.
     pub system: String,
@@ -117,14 +118,14 @@ pub trait Transport {
 ///   section or pass for a question.
 #[derive(Clone, Debug)]
 pub struct FallbackDecider<T> {
-    provider: Provider,
+    provider: ProviderRef,
     transport: T,
 }
 
 impl<T> FallbackDecider<T> {
     /// Creates a fallback decider that calls the model of `provider` through `transport`.
     #[must_use]
-    pub const fn new(provider: Provider, transport: T) -> Self {
+    pub const fn new(provider: ProviderRef, transport: T) -> Self {
         Self {
             provider,
             transport,
@@ -150,7 +151,7 @@ impl<T> FallbackDecider<T> {
 }
 
 impl<T: Transport> Decider for FallbackDecider<T> {
-    fn provider(&self) -> &Provider {
+    fn provider(&self) -> &ProviderRef {
         &self.provider
     }
 
@@ -167,22 +168,19 @@ impl<T: Transport> Decider for FallbackDecider<T> {
         &self,
         rubric: &Rubric,
         context: &Context,
-    ) -> Result<DecisionRecord, DecideError> {
+    ) -> Result<ModelAnswers, DecideError> {
         let cache_key = CacheKey::compute(&self.provider, rubric, context)?;
         let request = self.request(rubric, context);
         match self.transport.generate(&request).await? {
             Generation::Refused => {
                 tracing::warn!("the model refused to answer");
-                Ok(DecisionRecord::new(
-                    rubric,
-                    &self.provider,
-                    cache_key,
-                    |_| Response::unreadable(UnreadableReason::Refused),
-                ))
+                Ok(ModelAnswers::new(rubric, &self.provider, cache_key, |_| {
+                    Response::unreadable(UnreadableReason::Refused)
+                }))
             }
             Generation::Text(text) => {
                 let reply = Reply::parse(&text).map_err(DecideError::MalformedReply)?;
-                Ok(DecisionRecord::new(
+                Ok(ModelAnswers::new(
                     rubric,
                     &self.provider,
                     cache_key,
@@ -204,9 +202,9 @@ fn prompt(rubric: &Rubric, context: &Context) -> String {
     let mut prompt = format!("{MATERIAL}\n\n{:#}", Value::Object(sections));
     prompt.push_str("\n\nQuestions:");
     for question in &rubric.questions {
-        let kind = match question.expectation {
-            Expectation::Predicate { .. } => "yes or no",
-            Expectation::Score { .. } => "score from 1 to 5",
+        let kind = match question.kind {
+            QuestionKind::Predicate { .. } => "yes or no",
+            QuestionKind::Score { .. } => "score from 1 to 5",
         };
         prompt.push_str(&format!("\n- {}, {kind}: {}", question.id, question.text));
     }
@@ -219,9 +217,9 @@ fn schema(rubric: &Rubric) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::with_capacity(rubric.questions.len());
     for question in &rubric.questions {
-        let answers: &[&str] = match question.expectation {
-            Expectation::Predicate { .. } => &[YES, NO],
-            Expectation::Score { .. } => &SCORES,
+        let answers: &[&str] = match question.kind {
+            QuestionKind::Predicate { .. } => &[YES, NO],
+            QuestionKind::Score { .. } => &SCORES,
         };
         properties.insert(
             String::from(question.id.as_str()),
@@ -247,12 +245,12 @@ fn schema(rubric: &Rubric) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use krixis_core::decision::ProviderRef;
     use serde_json::{Value, json};
     use similar_asserts::assert_eq;
 
     use super::{FallbackDecider, MATERIAL, SYSTEM};
     use crate::context::Context;
-    use crate::record::Provider;
     use crate::rubric::Rubric;
 
     fn rubric() -> Rubric {
@@ -271,7 +269,7 @@ mod tests {
     }
 
     fn decider() -> FallbackDecider<()> {
-        FallbackDecider::new(Provider::new("fallback", "model-a", "2026-11-01"), ())
+        FallbackDecider::new(ProviderRef::new("fallback", "model-a", "2026-11-01"), ())
     }
 
     #[test]

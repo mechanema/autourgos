@@ -13,12 +13,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use krixis_core::decision::{Answer, QuestionKind, Score};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-use crate::record::{Answer, Confidence, Response, Score, UnreadableReason};
-use crate::rubric::{Expectation, Question};
+use crate::answers::{Confidence, Response, UnreadableReason};
+use crate::rubric::Question;
 
 /// The answer to a predicate that means `true`.
 pub(crate) const YES: &str = "yes";
@@ -151,15 +152,15 @@ impl Reply {
             (None, _) => Response::unreadable(UnreadableReason::Missing),
             (Some(_), Some(_)) => Response::unreadable(UnreadableReason::Duplicated),
             (Some(Entry::Other), None) => Response::unreadable(UnreadableReason::Missing),
-            (Some(Entry::Object(properties)), None) => read_entry(question.expectation, properties),
+            (Some(Entry::Object(properties)), None) => read_entry(question.kind, properties),
         }
     }
 }
 
-fn read_entry(expectation: Expectation, properties: &Properties<Value>) -> Response {
+fn read_entry(kind: QuestionKind, properties: &Properties<Value>) -> Response {
     let answer = match single(properties, ANSWER) {
         Err(reason) => return Response::unreadable(reason),
-        Ok(value) => match read_answer(expectation, value) {
+        Ok(value) => match read_answer(kind, value) {
             Ok(answer) => answer,
             Err(reason) => return Response::unreadable(reason),
         },
@@ -177,7 +178,7 @@ fn read_entry(expectation: Expectation, properties: &Properties<Value>) -> Respo
             None => return Response::unreadable(UnreadableReason::InvalidConfidence),
         },
     };
-    Response::read(expectation, answer, confidence)
+    Response::read(kind, answer, confidence)
 }
 
 /// Returns the one property named `name`: missing when there is none, duplicated when there are two
@@ -196,17 +197,17 @@ fn single<'properties>(
 
 /// Reads an answer of the schema: `yes` or `no` for a predicate, a number from `1` to `5` for a
 /// score, as strings.
-fn read_answer(expectation: Expectation, value: &Value) -> Result<Answer, UnreadableReason> {
+fn read_answer(kind: QuestionKind, value: &Value) -> Result<Answer, UnreadableReason> {
     let Some(text) = value.as_str() else {
         return Err(UnreadableReason::WrongKind);
     };
-    match expectation {
-        Expectation::Predicate { .. } => match text {
+    match kind {
+        QuestionKind::Predicate { .. } => match text {
             YES => Ok(Answer::Predicate(true)),
             NO => Ok(Answer::Predicate(false)),
             _ => Err(UnreadableReason::WrongKind),
         },
-        Expectation::Score { .. } => match text.parse::<f64>() {
+        QuestionKind::Score { .. } => match text.parse::<f64>() {
             Ok(number) => Score::try_from(number)
                 .map(Answer::Score)
                 .map_err(|_| UnreadableReason::ScoreOutOfRange),
@@ -217,11 +218,12 @@ fn read_answer(expectation: Expectation, value: &Value) -> Result<Answer, Unread
 
 #[cfg(test)]
 mod tests {
+    use krixis_core::decision::{Answer, Score};
     use serde_json::json;
     use similar_asserts::assert_eq;
 
     use super::Reply;
-    use crate::record::{Answer, Confidence, Response, Score, UnreadableReason};
+    use crate::answers::{Confidence, Response, UnreadableReason};
     use crate::rubric::Question;
 
     fn question(definition: serde_json::Value) -> Question {

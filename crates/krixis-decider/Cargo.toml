@@ -18,7 +18,11 @@ workspace = true
 # Every dependency builds for wasm32-unknown-unknown: no async runtime, no TLS, no HTTP client.
 # The transport of the fallback decider is a trait, so the Worker brings its own HTTP call.
 [dependencies]
-# Serialization of the rubric, the context and the decision record.
+# The decision types that the answers of a decider share with the stored decision record: the gate,
+# the provider, the rubric version, the kind of each question and each answer. One type per concept,
+# so that krixis-policy builds the record with no conversion (#55).
+krixis-core = { path = "../krixis-core" }
+# Serialization of the rubric, the context and the answers.
 serde = { version = "1.0.229", features = ["derive"] }
 # Model replies, the JSON Schema of the fallback decider and the canonical JSON of the cache key.
 serde_json = "1.0.154"

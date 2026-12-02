@@ -690,6 +690,7 @@ dependencies = [
 name = "krixis-decider"
 version = "0.3.0"
 dependencies = [
+ "krixis-core",
  "pollster",
  "proptest",
  "serde",
