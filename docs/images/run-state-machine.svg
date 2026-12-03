@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="704" viewBox="0 0 1280 704" role="img" aria-labelledby="krixis-run-states-title krixis-run-states-desc">
+<title id="krixis-run-states-title">Run state machine</title>
+<desc id="krixis-run-states-desc">State machine of a Krixis run: Triage, Planning and the plan gate, then Coding, the hard gates, the Critic review and the pull request review gate loop back to Coding while rounds are left, and Publishing ends in Delivered; any active state can escalate to a human, close, or be suspended by the kill switch, and Triage can wait for a human answer.</desc>
+<defs>
+<style>@font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:normal;src:url(data:font/woff2;base64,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) format('woff2');}@font-face{font-family:'IBM Plex Mono';font-weight:500;font-style:normal;src:url(data:font/woff2;base64,d09GMgABAAAAAAQIAA4AAAAAB3QAAAO2AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbIBwwBmAAdBEQCoVMhDsBNgIkAxwLHAAEIAWDGgcgG9QFKB6FceMTJcTJydM2bdmi10o8/89au+/vLm7JS1aJKpUSJhMbWzKVQ2rM/9Vlv6aHVTE6lHom8CggT6tTXk4AF8LZN552+x+AvfDENfWjvDaQpAG/2jKtkta2xgIe0M53/rgqi6QKkN1AZ8OZzhXA0kltNOdXmhsMYeFcAowBUBCEQBAwwoARdBAZnw58bEArwBWz54hyfU7jo6VWDEafhfVSMAqAuLqVjX4CB9QXRgCc17Z5hoR48AUswhVwWBQcpECAvZ7uJdDozKrMLvr3g26QOoAAqss6AFZRQIEkOYeCAMkmmkcFhY0WIkKUGPESpcts5Q0Pg9K+0505deLYoQM7tgtbJih8mApOq0mAcYAVfP8HZAkAdAetOLHRgWGoaybACrYKXAV7PlbMxOlYSAqqcDYpHH2Fel6TsZcPzw3Tr6wsHODRF6B5ScYOF1f1M66dPXgh9MwGzQuMs8ZeI9TzCmM24SiCgtSc4pFLS3t3MM11fpdE0zEiLEyQZmGkCLhLAAnCDghH2HgxFOx5uHD0VWjW8cumop5nkZm3Xl1scEMB6SuvmNHmaUbGy//ITF/dPAJGykCeSU4Gycoj+Y/c9z+t/Nr7+5dbaEXzM1y2YHt0oPtweVlGGnCL1WMSN0tMmnw+9hjFhslFjSJJizXq+ejT9OTYTGQ+ZUPK95PB7vXFxcIx+OROXkJsmaheVF4pIZcFmf1tJuK+D+PzMoKBZSGvfzDBxVQi2V/Y6DjsdYvXZwLnSkwavR/3GMYEy0UyZ8UkfpJlQHC0T9BQ+o/SMki+mleZz9iTniDuy/MDGdjQEegWHUw/kLuErdG8tqD6qPCuHHuf0Eg/bwfnr3FEO8x81tGsuKtMnlbvHhQRcZFo6xsY7O5mRwfjGIUClYyyWGc6KdiLMYLih3x5/nvGkoFPN/Zb8oT+37mbI19Yf3VuAAHKjUTZd0ao7P9rSEB9hl9/6n/4mzHY//f5f6762GIAw1gAAbNhr1sP8LkOhP2zVDbQNPhKlclJMrFoVnTpAgHG8xdsVeISjJ3sGlKGJV0BgHugAsRaroBFSa+A4mm6lu0UcGi5JeAy92GfStwDsE9GrkWtSuUq1KO5cubCCy1GqAS06mvV6Di5jWJidMxYd6cvBbA0s1GpEo4Eee9dlGpGSyAjJUOFc51KDSRSlSrXQKxQLVeO3PgxNKhhaSrbAcyM1apT6THRufy4vAu5Ssr5cuJkLO7OKK9GR65bzHEEP1TOSZJI8SgA7boEwgAA) format('woff2');}@font-face{font-family:'IBM Plex Sans';font-weight:400;font-style:normal;src:url(data:font/woff2;base64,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) format('woff2');}@font-face{font-family:'IBM Plex Sans';font-weight:600;font-style:normal;src:url(data:font/woff2;base64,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) format('woff2');}</style>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#5B6270"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#a35f00"/></marker>
+<marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+<marker id="arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polyline points="0 0, 8 3, 0 6" fill="none" stroke="#5B6270" stroke-width="1.2"/></marker>
+</defs>
+<rect x="0" y="0" width="1280" height="704" fill="#fff9f0"/>
+<!-- zones -->
+<rect x="72" y="144" width="928" height="368" rx="8" fill="#22252c" fill-opacity="0.02" stroke="#22252c" stroke-opacity="0.16" stroke-width="0.8"/>
+<rect x="200" y="148" width="84" height="12" rx="2" fill="#fff9f0"/>
+<text x="208" y="157" fill="#5B6270" font-size="7" font-weight="500" font-family="'IBM Plex Mono', monospace" letter-spacing="0.14em">ACTIVE STATES</text>
+<!-- connectors -->
+<line x1="54" y1="232" x2="96" y2="232" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="208" y1="232" x2="288" y2="232" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="400" y1="232" x2="480" y2="232" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 512,208 V 192 Q 512,184 504,184 H 376 Q 368,184 368,192 V 208" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="136" y1="208" x2="136" y2="96" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="168" y1="96" x2="168" y2="208" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 536,256 V 296 Q 536,304 528,304 H 160 Q 152,304 152,312 V 368" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="208" y1="392" x2="288" y2="392" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="400" y1="392" x2="480" y2="392" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="592" y1="392" x2="672" y2="392" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="784" y1="392" x2="864" y2="392" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 360,368 V 344 Q 360,336 368,336 H 704 Q 712,336 712,344 V 368" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 344,416 V 432 Q 344,440 336,440 H 184 Q 176,440 176,432 V 416" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 536,416 V 456 Q 536,464 528,464 H 160 Q 152,464 152,456 V 416" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 728,416 V 480 Q 728,488 720,488 H 136 Q 128,488 128,480 V 416" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="976" y1="392" x2="1064" y2="392" stroke="#a35f00" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<line x1="1000" y1="260" x2="1064" y2="260" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<path d="M 1000,168 H 1136 Q 1144,168 1144,160 V 104" fill="none" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="216" y1="72" x2="1064" y2="72" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="520" y1="512" x2="520" y2="560" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="568" y1="560" x2="568" y2="512" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<!-- labels -->
+<rect x="212" y="212" width="72" height="12" rx="2" fill="#fff9f0"/>
+<text x="248" y="221" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LIGHT · FULL</text>
+<rect x="404" y="212" width="72" height="12" rx="2" fill="#fff9f0"/>
+<text x="440" y="221" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">PLAN WRITTEN</text>
+<rect x="420" y="164" width="40" height="12" rx="2" fill="#fff9f0"/>
+<text x="440" y="173" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">REVISE</text>
+<rect x="80" y="114" width="48" height="12" rx="2" fill="#fff9f0"/>
+<text x="104" y="123" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CLARIFY</text>
+<rect x="176" y="114" width="40" height="12" rx="2" fill="#fff9f0"/>
+<text x="196" y="123" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ANSWER</text>
+<rect x="328" y="284" width="32" height="12" rx="2" fill="#fff9f0"/>
+<text x="344" y="293" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">PASS</text>
+<rect x="220" y="372" width="56" height="12" rx="2" fill="#fff9f0"/>
+<text x="248" y="381" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">NEW PATCH</text>
+<rect x="424" y="372" width="32" height="12" rx="2" fill="#fff9f0"/>
+<text x="440" y="381" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">PASS</text>
+<rect x="608" y="372" width="48" height="12" rx="2" fill="#fff9f0"/>
+<text x="632" y="381" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">APPROVE</text>
+<rect x="788" y="372" width="72" height="12" rx="2" fill="#fff9f0"/>
+<text x="824" y="381" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">READY, DRAFT</text>
+<rect x="598" y="316" width="68" height="12" rx="2" fill="#fff9f0"/>
+<text x="632" y="325" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">AFTER A FIX</text>
+<rect x="244" y="420" width="32" height="12" rx="2" fill="#fff9f0"/>
+<text x="260" y="429" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">FAIL</text>
+<rect x="416" y="444" width="48" height="12" rx="2" fill="#fff9f0"/>
+<text x="440" y="453" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CHANGES</text>
+<rect x="620" y="468" width="24" height="12" rx="2" fill="#fff9f0"/>
+<text x="632" y="477" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">FIX</text>
+<rect x="986" y="372" width="68" height="12" rx="2" fill="#fff9f0"/>
+<text x="1020" y="381" fill="#a35f00" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">STORED + PR</text>
+<rect x="1006" y="240" width="52" height="12" rx="2" fill="#fff9f0"/>
+<text x="1032" y="249" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ESCALATE</text>
+<rect x="1152" y="126" width="80" height="12" rx="2" fill="#fff9f0"/>
+<text x="1192" y="135" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LABEL REMOVED</text>
+<rect x="614" y="52" width="52" height="12" rx="2" fill="#fff9f0"/>
+<text x="640" y="61" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">DEADLINE</text>
+<rect x="428" y="530" width="84" height="12" rx="2" fill="#fff9f0"/>
+<text x="470" y="539" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">KILL SWITCH ON</text>
+<rect x="576" y="530" width="64" height="12" rx="2" fill="#fff9f0"/>
+<text x="608" y="539" fill="#5B6270" font-size="8" font-family="'IBM Plex Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SWITCH OFF</text>
+<!-- nodes -->
+<circle cx="48" cy="232" r="6" fill="#22252C"/>
+<rect x="96" y="208" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="96" y="208" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="152" y="228" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Triage</text>
+<text x="152" y="244" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">triage gate</text>
+<rect x="288" y="208" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="288" y="208" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="344" y="228" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Planning</text>
+<text x="344" y="244" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">Architect</text>
+<rect x="480" y="208" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="480" y="208" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="536" y="228" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">PlanGate</text>
+<text x="536" y="244" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">plan gate</text>
+<rect x="96" y="368" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="96" y="368" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="152" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Coding</text>
+<text x="152" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">Coder</text>
+<rect x="288" y="368" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="288" y="368" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="344" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">HardGates</text>
+<text x="344" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">tests · diff</text>
+<rect x="480" y="368" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="480" y="368" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="536" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">CriticReview</text>
+<text x="536" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">Critic</text>
+<rect x="672" y="368" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="672" y="368" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="728" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">PrReviewGate</text>
+<text x="728" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">PR review gate</text>
+<rect x="864" y="368" width="112" height="48" rx="8" fill="#fff9f0"/>
+<rect x="864" y="368" width="112" height="48" rx="8" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="920" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Publishing</text>
+<text x="920" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">R2 + fork</text>
+<rect x="88" y="40" width="128" height="56" rx="8" fill="#fff9f0"/>
+<rect x="88" y="40" width="128" height="56" rx="8" fill="#22252c" fill-opacity="0.02" stroke="#22252c" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="152" y="64" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">AwaitingHuman</text>
+<text x="152" y="80" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">question posted</text>
+<rect x="464" y="560" width="160" height="56" rx="8" fill="#fff9f0"/>
+<rect x="464" y="560" width="160" height="56" rx="8" fill="#22252c" fill-opacity="0.02" stroke="#22252c" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="544" y="584" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Suspended</text>
+<text x="544" y="600" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">back to where it left</text>
+<rect x="1064" y="48" width="160" height="56" rx="8" fill="#fff9f0"/>
+<rect x="1064" y="48" width="160" height="56" rx="8" fill="#22252c" fill-opacity="0.05" stroke="#5B6270" stroke-width="1"/>
+<text x="1144" y="72" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Closed</text>
+<text x="1144" y="88" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">no PR, no escalation</text>
+<rect x="1064" y="224" width="160" height="72" rx="8" fill="#fff9f0"/>
+<rect x="1064" y="224" width="160" height="72" rx="8" fill="#22252c" fill-opacity="0.05" stroke="#5B6270" stroke-width="1"/>
+<text x="1144" y="248" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Escalated</text>
+<text x="1144" y="264" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">a gate escalates, or</text>
+<text x="1144" y="280" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">no rounds or budget left</text>
+<rect x="1064" y="364" width="160" height="56" rx="8" fill="#fff9f0"/>
+<rect x="1064" y="364" width="160" height="56" rx="8" fill="#ffb547" fill-opacity="0.18" stroke="#a35f00" stroke-width="1.2"/>
+<text x="1144" y="388" fill="#22252C" font-size="12" font-weight="600" font-family="'IBM Plex Sans', sans-serif" text-anchor="middle">Delivered</text>
+<text x="1144" y="404" fill="#5B6270" font-size="9" font-family="'IBM Plex Mono', monospace" text-anchor="middle">PR open, human merges</text>
+<!-- legend -->
+<line x1="40" y1="640" x2="1240" y2="640" stroke="#22252c" stroke-opacity="0.10" stroke-width="0.8"/>
+<text x="40" y="668" fill="#5B6270" font-size="8" font-weight="500" font-family="'IBM Plex Mono', monospace" letter-spacing="0.14em">LEGEND</text>
+<rect x="120" y="660" width="16" height="10" rx="2" fill="#ffffff" stroke="#22252C" stroke-width="1"/>
+<text x="144" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Active state</text>
+<rect x="244" y="660" width="16" height="10" rx="2" fill="#22252c" fill-opacity="0.02" stroke="#22252c" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="3,2"/>
+<text x="268" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Waiting state</text>
+<rect x="373" y="660" width="16" height="10" rx="2" fill="#22252c" fill-opacity="0.05" stroke="#5B6270" stroke-width="1"/>
+<text x="397" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Terminal state</text>
+<rect x="507" y="660" width="16" height="10" rx="2" fill="#ffb547" fill-opacity="0.18" stroke="#a35f00" stroke-width="1"/>
+<text x="531" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Delivered: the goal</text>
+<circle cx="674" cy="665" r="5" fill="#22252C"/>
+<text x="690" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Start: IntentReceived</text>
+<rect x="835" y="659" width="16" height="12" rx="2" fill="#22252c" fill-opacity="0.02" stroke="#22252c" stroke-opacity="0.16" stroke-width="0.8"/>
+<text x="859" y="669" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">An edge from this box leaves every active state</text>
+<line x1="120" y1="685" x2="136" y2="685" stroke="#5B6270" stroke-width="1.2" marker-end="url(#arrow)"/>
+<text x="144" y="689" fill="#5B6270" font-size="9" font-family="'IBM Plex Sans', sans-serif">Transition, labelled with the gate outcome or the event</text>
+</svg>

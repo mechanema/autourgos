@@ -5,8 +5,8 @@
 Krixis turns an intent into a pull request that passed every gate. A human reviews the pull request and decides
 whether to merge it. Krixis is written in Rust and runs on the Cloudflare developer platform.
 
-This page explains how the parts of Krixis fit together, and why. It describes the target design: none of it is
-built yet. The [specification](../specification.md) gives the details, and the [roadmap](../roadmap.md) orders the work.
+This page explains how the parts of Krixis fit together, and why. It describes the target design. Part of it is
+built, and the diagrams tag the rest SPEC. The [specification](../specification.md) gives the details, and the [roadmap](../roadmap.md) orders the work.
 Each decision below links the Architecture Decision Record (ADR) that took it. A point that only an open issue proposes
 is marked as proposed.
 
@@ -27,12 +27,17 @@ architecture follows from this.
 
 Each intent becomes a run: one attempt to turn the intent into a pull request. A run moves through states, from triage
 to planning, coding, gates and publishing. It can wait days for a human to answer a question. One Durable Object holds
-the state of each run ([ADR-0001]).
+the state of each run ([ADR-0001]). The [run lifecycle](../specification.md#6-run-lifecycle) gives its states:
+
+![Run state machine: Triage, Planning and the plan gate, then Coding, the hard gates, the Critic and the pull request review gate loop back to Coding until Publishing delivers the pull request](../images/run-state-machine.svg)
 
 ### Control Plane and Sandbox
 
 The control plane is the set of Workers and Durable Objects of Krixis. It holds every credential. The sandbox is a
 Cloudflare Container, one per run, that runs builds, tests and file operations. It holds no credential ([ADR-0002]).
+The sandbox never reaches GitHub: the patch leaves it as data, and the control plane checks it and commits it.
+
+![Git flow: the control plane downloads the tarball, the sandbox produces the patch, R2 stores it, the final diff gate checks it, and the control plane opens the pull request from the fork](../images/git-flow.svg)
 
 ### Agents
 
@@ -48,8 +53,12 @@ let through (proposed in [#9]).
 
 ## How It Works
 
-The [Architecture](../specification.md#4-architecture) section of the specification draws the components. A run goes
-through them in this order:
+The [Architecture](../specification.md#4-architecture) section of the specification draws the components. Components
+tagged SPEC are specified but not built yet.
+
+![Krixis architecture: GitHub, the ingress Worker and the intake queue, the run Durable Object that holds the keys, the sandbox that holds nothing, run storage and the model providers](../images/architecture.svg)
+
+A run goes through them in this order:
 
 1. GitHub sends a webhook to `krixis-ingress`, a Worker of its own. The ingress checks the signature, the kill
    switch, the event, the repository and the sender. Then it puts the intent on a queue and answers GitHub at once
@@ -64,6 +73,8 @@ through them in this order:
    goes to `krixis-sandbox-agent` in the sandbox ([ADR-0002]).
 5. The patch goes through the gates. The control plane stores it in R2, commits it to the factory's fork with the
    GitHub API, and opens a pull request from the fork (proposed in [#7] and [#15]).
+
+![Sequence of one run: webhook, intent through the queue, the agent loop between the Durable Object, the model and the sandbox, the hard gates, R2 and the final diff gate, then the pull request](../images/run-sequence.svg)
 
 Think of the Durable Object as the foreman of the run. It keeps the only record of what happened, hands each task to
 the right place, and holds the keys the run needs. The sandbox is the workshop: it does the work it is given, with no
@@ -92,13 +103,18 @@ Three facts decide it:
 
 With the loop in the control plane, every tool call passes the policy checks, and the budget is enforced in one place.
 
+![One step of the agent loop: an alarm starts the step, the model is called, and each tool call gets a policy verdict: allow runs it in the sandbox, deny returns the denial, review asks the tool watchdog](../images/agent-loop.svg)
+
 ### Why Is the Ingress a Worker of Its Own?
 
 Under [ADR-0003], a GitHub issue starts a run only when an authorized person applies the `krixis/run` label, and the
 ingress checks that person before anything is enqueued. A Durable Object's `env`
 holds the bindings of the Worker that defines it. An ingress inside the orchestrator Worker would give the run code the
 webhook secret and the allow-lists. As a Worker of its own, only the ingress binds them. The agents run in a Worker
-that has none of these bindings, so they can neither read nor change who is allowed.
+that has none of these bindings, so they can neither read nor change who is allowed. The deployment shows which Worker
+binds what:
+
+![Krixis on Cloudflare: the krixis-ingress Worker with its own D1 and secrets, the intake queue, the krixis-worker Worker with the run Durable Object, the sandbox Container with no internet, R2, D1 and AI Gateway](../images/cloudflare-deployment.svg)
 
 ### Alternatives Considered
 
