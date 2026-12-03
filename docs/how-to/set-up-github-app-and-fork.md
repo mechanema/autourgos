@@ -29,15 +29,15 @@ issue [#7] the commit through the Git Data API. You can set up everything below 
 
 As an owner of the fork owner account, register a new GitHub App ([GitHub: registering a GitHub App]). Set:
 
-| Setting                                         | Value                    | Why                                                                                                                                         |
-| ----------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repository permission "Contents"                | Read and write           | The blobs, trees, commits and references of the Git Data API, on the fork only ([GitHub: permissions for GitHub Apps]).                    |
-| Repository permission "Pull requests"           | Read and write           | `POST /repos/{owner}/{repo}/pulls` on the managed repository, and the lookup of a pull request that a retry already opened.                |
-| Repository permission "Issues"                  | Read and write           | The question and the notice, posted as issue comments, and the lookup of a comment that a retry already posted.                            |
-| Repository permission "Metadata"                | Read-only                | Mandatory. It reads the fork and the rulesets of the base branch.                                                                          |
-| Every other permission                          | No access                | Above all "Administration", which edits rulesets and branch protection, and "Workflows". Krixis needs no organization or account permission. |
-| Webhook "Active"                                | Cleared                  | The App only authenticates the factory. The webhooks of the ingress are outside this guide.                                                |
-| "Where can this GitHub App be installed?"       | Any account              | A private App installs only on the account that owns it ([GitHub: public or private App]), and the managed repositories belong to others.  |
+| Setting                                   | Value          | Why                                                                                                                                          |
+| ----------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repository permission "Contents"          | Read and write | The blobs, trees, commits and references of the Git Data API, on the fork only ([GitHub: permissions for GitHub Apps]).                      |
+| Repository permission "Pull requests"     | Read and write | `POST /repos/{owner}/{repo}/pulls` on the managed repository, and the lookup of a pull request that a retry already opened.                  |
+| Repository permission "Issues"            | Read and write | The question and the notice, posted as issue comments, and the lookup of a comment that a retry already posted.                              |
+| Repository permission "Metadata"          | Read-only      | Mandatory. It reads the fork and the rulesets of the base branch.                                                                            |
+| Every other permission                    | No access      | Above all "Administration", which edits rulesets and branch protection, and "Workflows". Krixis needs no organization or account permission. |
+| Webhook "Active"                          | Cleared        | The App only authenticates the factory. The webhooks of the ingress are outside this guide.                                                  |
+| "Where can this GitHub App be installed?" | Any account    | A private App installs only on the account that owns it ([GitHub: public or private App]), and the managed repositories belong to others.    |
 
 A public App can be installed by anyone on their own repositories. Such an installation gives Krixis nothing to act on:
 the ingress takes events from managed repositories only, and the client mints tokens only for the managed repository of
@@ -53,27 +53,28 @@ refuses a token that has more.
 ### 2. Convert the Private Key and Store It
 
 1. In the settings of the App, generate a private key. GitHub downloads a PEM file in the PKCS#1 `RSAPrivateKey` format,
-   and keeps only the public part ([GitHub: managing private keys]).
+    and keeps only the public part ([GitHub: managing private keys]).
+
 2. Check that the file matches the fingerprint that GitHub shows next to the key:
 
-   ```shell
-   openssl rsa -in app.private-key.pem -pubout -outform DER | openssl sha256 -binary | openssl base64
-   ```
+    ```shell
+    openssl rsa -in app.private-key.pem -pubout -outform DER | openssl sha256 -binary | openssl base64
+    ```
 
 3. From `crates/krixis-worker`, convert the key to unencrypted PKCS#8 and store it as a Worker secret, in one pipe, so
-   that no converted copy lands on disk:
+    that no converted copy lands on disk:
 
-   ```shell
-   openssl pkcs8 -topk8 -nocrypt -in app.private-key.pem | npx wrangler@4.170.0 secret put GITHUB_APP_PRIVATE_KEY
-   ```
+    ```shell
+    openssl pkcs8 -topk8 -nocrypt -in app.private-key.pem | npx wrangler@4.170.0 secret put GITHUB_APP_PRIVATE_KEY
+    ```
 
-   The Worker signs with the Web Crypto API of the Workers runtime, which supports RSASSA-PKCS1-v1_5
-   ([Workers: Web Crypto]). Web Crypto imports an RSASSA-PKCS1-v1_5 private key as `pkcs8` or `jwk`, not as
-   PKCS#1 ([W3C: Web Cryptography API]), and the Worker has no passphrase, hence `-nocrypt`. `wrangler secret put` reads a
-   piped value ([Wrangler: secret put]).
+    The Worker signs with the Web Crypto API of the Workers runtime, which supports RSASSA-PKCS1-v1_5
+    ([Workers: Web Crypto]). Web Crypto imports an RSASSA-PKCS1-v1_5 private key as `pkcs8` or `jwk`, not as
+    PKCS#1 ([W3C: Web Cryptography API]), and the Worker has no passphrase, hence `-nocrypt`. `wrangler secret put` reads a
+    piped value ([Wrangler: secret put]).
 
 4. Delete `app.private-key.pem`. If the secret is lost, generate a new key, store it, then delete the old key in the
-   settings of the App.
+    settings of the App.
 
 A Worker secret is at most 5 KB ([Workers: limits]). A PKCS#8 PEM of a 2048-bit RSA key takes about 1.7 KB. To check
 the size without storing the converted key, pipe the conversion to `wc -c`.
@@ -86,10 +87,10 @@ secrets, is in beta, and has one store per account ([Secrets Store: manage secre
 
 Set two variables on the deployed `krixis-worker` Worker ([Workers: environment variables]):
 
-| Variable               | Value                                                          |
-| ---------------------- | -------------------------------------------------------------- |
-| `GITHUB_APP_CLIENT_ID` | The client ID of the App, from step 1.                         |
-| `KRIXIS_FORK_OWNER`    | The account that owns the forks, such as `krixis-factory`.    |
+| Variable               | Value                                                      |
+| ---------------------- | ---------------------------------------------------------- |
+| `GITHUB_APP_CLIENT_ID` | The client ID of the App, from step 1.                     |
+| `KRIXIS_FORK_OWNER`    | The account that owns the forks, such as `krixis-factory`. |
 
 The local `wrangler.jsonc` does not set them: their values belong to each deployment.
 
@@ -124,16 +125,16 @@ a commit, the managed repository for a pull request or a comment.
 On each managed repository, under **Settings**, **Rules**, **Rulesets**, create a branch ruleset
 ([GitHub: creating rulesets for a repository]):
 
-| Setting                                                   | Value                                                                  |
-| --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Enforcement status                                        | Active. A ruleset in Evaluate mode enforces nothing.                   |
-| Bypass list                                               | Empty, or human roles only. Never the App of Krixis.                   |
-| Target branches                                           | The default branch, and every branch that Krixis opens pull requests on. |
-| Require a pull request before merging                     | Selected.                                                              |
-| Required approvals                                        | 1 or more.                                                             |
-| Dismiss stale pull request approvals when new commits are pushed | Selected.                                                       |
-| Require approval of the most recent reviewable push       | Selected.                                                              |
-| Require review from Code Owners                           | Optional: selected when the repository has a `CODEOWNERS` file.        |
+| Setting                                                          | Value                                                                    |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Enforcement status                                               | Active. A ruleset in Evaluate mode enforces nothing.                     |
+| Bypass list                                                      | Empty, or human roles only. Never the App of Krixis.                     |
+| Target branches                                                  | The default branch, and every branch that Krixis opens pull requests on. |
+| Require a pull request before merging                            | Selected.                                                                |
+| Required approvals                                               | 1 or more.                                                               |
+| Dismiss stale pull request approvals when new commits are pushed | Selected.                                                                |
+| Require approval of the most recent reviewable push              | Selected.                                                                |
+| Require review from Code Owners                                  | Optional: selected when the repository has a `CODEOWNERS` file.          |
 
 The rules come from [GitHub: available rules for rulesets], and a ruleset can let an App bypass it
 ([GitHub: about rulesets]). The App cannot give the approval: GitHub does not let the author of a pull request approve
