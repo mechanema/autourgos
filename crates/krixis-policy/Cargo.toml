@@ -18,16 +18,17 @@ workspace = true
 # Every dependency builds for wasm32-unknown-unknown: the rules read no clock and make no call.
 [dependencies]
 # The outcome types of the gates, the verdict and the stored decision record, with the bands, the
-# answers and the kinds of question it holds.
+# answers and the kinds of question it holds. The login and the time of a maintainer's override.
 krixis-core = { path = "../krixis-core" }
 # The input of the decision gates: the rubric and the answers of a Decision Model, before policy.
 # It builds for Wasm too, so the gates take its types with no conversion.
 krixis-decider = { path = "../krixis-decider" }
-# Derives the error type of the gates and of the thresholds.
+# Derives the error types of the gates, the thresholds, the paths, the patterns and the overrides.
 thiserror = "2.0.21"
 
 [dev-dependencies]
-# Property tests of the aggregation order and of the fail-closed rules.
+# Property tests of the aggregation order, the fail-closed rules, the path normalization and the
+# pattern matching.
 # No default features: the tests need neither the fork nor the timeout support.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # Reads the gate names of krixis-core as they serialize, and the stored decision record as JSON.

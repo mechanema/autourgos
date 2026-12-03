@@ -623,9 +623,9 @@ It rejects:
 - submodule changes (mode `160000`);
 - changes under `.git/`.
 
-Path normalization rejects absolute paths and `..` escapes of the repository root. Forbidden wins over allowed. An
-empty `allowed_paths` denies everything. The path check at each tool call stays, as early feedback to the Coder.
-Property-based tests cover path normalization.
+Path normalization rejects absolute paths, empty segments and `..` escapes of the repository root, and drops `.`
+segments ([Forbidden Paths](#forbidden-paths)). Forbidden wins over allowed. An empty `allowed_paths` denies everything.
+The path check at each tool call stays, as early feedback to the Coder. Property-based tests cover path normalization.
 
 ### Forbidden Paths
 
@@ -634,33 +634,64 @@ Proposed in [#11].
 `krixis-policy` ships a built-in forbidden list. An intent adds to it with its own `forbidden_paths`, and cannot
 remove an entry. Only an explicit override, set by a maintainer and logged, can allow one of these paths for one run.
 
-| Pattern                                               | Why                                                                                                                                                            |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.git/**`                                             | Git internals.                                                                                                                                                 |
-| `.gitmodules`                                         | Submodules.                                                                                                                                                    |
-| `**/.gitattributes`                                   | Filter drivers run `clean` and `smudge` commands. Git reads these files in each directory, not only at the root ([gitattributes]).                             |
-| `.github/workflows/**`                                | GitHub Actions workflows ([GitHub: about workflows]).                                                                                                          |
-| `**/.cargo/config.toml`, `**/.cargo/config`           | Cargo reads them in the current directory and every parent, also without the `.toml` extension. They set `runner` and `rustc-wrapper` ([Cargo configuration]). |
-| `**/rust-toolchain.toml`, `**/rust-toolchain`         | rustup reads both names to choose the toolchain ([rustup overrides]).                                                                                          |
-| `**/build.rs`                                         | Cargo compiles and runs a package's build script before it builds the package ([Cargo build scripts]).                                                         |
-| `Makefile`                                            | Build commands.                                                                                                                                                |
-| `.pre-commit-config.yaml`                             | Hook commands.                                                                                                                                                 |
-| `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS` | Review rules. GitHub reads the file in any of these three places ([GitHub: code owners]).                                                                      |
-| `**/Cargo.lock`                                       | Lockfiles, nested ones included.                                                                                                                               |
+| Pattern                                                                   | Why                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.git/**`                                                                 | Git internals. `**` also matches no segment, so the pattern denies a `.git` file too: a gitfile points git at another directory ([gitrepository-layout]).                                                                                                  |
+| `.gitmodules`                                                             | Submodules. Git reads the file at the top of the working tree ([gitmodules]).                                                                                                                                                                              |
+| `**/.gitattributes`                                                       | Filter drivers run `clean` and `smudge` commands. Git reads these files in each directory, not only at the root ([gitattributes]).                                                                                                                         |
+| `.github/workflows/**`                                                    | GitHub Actions workflows ([GitHub: about workflows]).                                                                                                                                                                                                      |
+| `**/.cargo/config.toml`, `**/.cargo/config`                               | Cargo reads them in the current directory and every parent, also without the `.toml` extension. They set `runner` and `rustc-wrapper` ([Cargo configuration]).                                                                                             |
+| `**/rust-toolchain.toml`, `**/rust-toolchain`                             | rustup reads both names to choose the toolchain ([rustup overrides]).                                                                                                                                                                                      |
+| `**/build.rs`                                                             | Cargo compiles and runs a package's build script before it builds the package ([Cargo build scripts]).                                                                                                                                                     |
+| `GNUmakefile`, `makefile`, `Makefile`, `makefile.mak`                     | Build commands. GNU make reads the first of `GNUmakefile`, `makefile` and `Makefile` that it finds ([GNU make: makefile names]), and `makefile.mak` too when it is built for Windows ([GNU make `read.c`]).                                                |
+| `**/.pre-commit-config.yaml`, `**/.pre-commit-config.yml`, `**/prek.toml` | Hook commands. pre-commit reads `.pre-commit-config.yaml` ([pre-commit `constants.py`]). prek also reads `.pre-commit-config.yml` and `prek.toml` ([prek: configuration]), in each project that it discovers under the workspace root ([prek: workspace]). |
+| `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`                     | Review rules. GitHub reads the file in any of these three places ([GitHub: code owners]).                                                                                                                                                                  |
+| `**/Cargo.lock`                                                           | Lockfiles, nested ones included. A lockfile holds the exact version and source of each dependency that Cargo builds ([Cargo: Cargo.lock]).                                                                                                                 |
 
-The list is a starting point. A manifest can name a build script other than `build.rs` ([Cargo manifest: build]), so
-the list is not complete yet. See [Open Questions](#13-open-questions).
+The list is a starting point. A manifest can name a build script other than `build.rs` ([Cargo manifest: build]), and
+prek also reads its configuration from a `[tool.prek]` table of `pyproject.toml`, or a `[package.metadata.prek]` or
+`[workspace.metadata.prek]` table of `Cargo.toml` ([prek: configuration]). A file name cannot tell these files apart,
+so the list is not complete yet. See [Open Questions](#13-open-questions).
+
+**Overrides.** An override names one entry of the table and one path that this entry matches, with the maintainer and
+the time. It lifts that entry for that path only, in one run: an override of `**/Cargo.lock` for `Cargo.lock` leaves
+`crates/a/Cargo.lock` denied. A path that several entries match, such as `.git/Cargo.lock`, stays denied until an
+override lifts each of them. An override lifts one path, not a whole entry: lifting `.git/**` or
+`.github/workflows/**` as a whole would allow every file under it.
+
+- `krixis-policy` rejects an override of a pattern that is not in the table, of a path that is not normalized, holds
+  `*` or `?`, or that the entry does not match. It also rejects an override with no maintainer, and a second override
+  of the same entry and path.
+- No override lifts a pattern of the intent's `forbidden_paths`. Forbidden wins over allowed.
+- The verdict on each path returns the overrides that allowed it, for the run's Durable Object to log. `krixis-policy`
+  reads no clock and takes the maintainer as an input: the Durable Object checks that the login is a maintainer's.
+
+**Failing closed.** An invalid pattern in the intent's `forbidden_paths`, or an invalid override, makes the check deny
+every path. A path that does not normalize is denied.
 
 **Glob syntax.** [#11] asks for a documented syntax. This specification proposes:
 
-- A pattern is a path relative to the repository root, with `/` as separator. It never starts with `/` and never
-  contains `..`.
-- `*` matches any run of characters inside one path segment. It never matches `/`.
-- `**` is a whole segment. It matches zero or more segments: `a/**` matches every path under `a/`, and `**/x` matches
-  `x` at any depth, the root included.
+- A pattern is a path relative to the repository root, with `/` as separator. It never starts with `/`, and has no
+  empty, `.` or `..` segment: no normalized path has one, so such a pattern would match nothing. `krixis-policy`
+  rejects it.
+- `*` matches any run of characters inside one path segment, the empty run and a leading `.` included. It never
+  matches `/`.
+- `**` is a whole segment. It matches zero or more segments: `a/**` matches `a` itself and every path under `a/`, and
+  `**/x` matches `x` at any depth, the root included. A segment that holds `**` and other characters, such as `**.rs`,
+  is invalid.
 - `?` matches one character other than `/`.
-- Every other character matches itself.
-- Patterns match the normalized path. Whether matching ignores case is open.
+- Every other character matches itself. There is no escape and no character class: `[` and `\` match themselves.
+- Patterns match the whole normalized path. Normalization drops `.` segments and resolves `..` segments. It rejects an
+  empty path, an absolute path, an empty segment and a `..` that escapes the root.
+- Matching runs segment by segment, in time bounded by the product of the pattern and path lengths: a pattern from issue
+  text cannot make it backtrack exponentially within the CPU limits of a Worker ([#21]).
+
+**Case.** Matching takes case sensitivity as an argument, so that each list chooses. The forbidden lists ignore case, to
+fail closed. On a case-insensitive file system, a tool that opens `Cargo.lock` reads `CARGO.LOCK`, and make reads
+`MAKEFILE`. Git 2.2.1 and later refuse to track `.Git` in any case, whose checkout would overwrite `.git/config`
+([Git 2.2.1 release notes]), but nothing stops `CARGO.LOCK`. Folding is per character, with the Unicode lowercase
+mapping. It does not cover the code points that HFS+ ignores, or the short names of NTFS such as `GIT~1`
+([Git 2.2.1 release notes]). The `allowed_paths` of the final diff gate can match exactly ([#10]).
 
 ### Command Allowlist
 
@@ -1020,20 +1051,20 @@ Every artifact records the time and identifiers that the Durable Object passed i
 
 ### `intent.json`
 
-| Field                              | Meaning                                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------------------- |
-| `run_id`                           | The run identifier ([#20]).                                                                 |
-| `source`                           | `label`, `schedule` or `command`.                                                           |
-| `delivery_id`                      | The `X-GitHub-Delivery` header of the triggering delivery, for a label ([#20]).             |
-| `repository`                       | Owner and name. It must be in `managed_repositories` ([ADR-0003]).                          |
-| `issue`                            | Number, title and body. Title and body are untrusted.                                       |
-| `requester`                        | Login of the sender of the label event ([ADR-0003]).                                        |
-| `authorized_by`                    | The rule that allowed the sender: static allow-list or repository role ([ADR-0003]).        |
-| `base`                             | Default branch and target commit ([#7]).                                                    |
-| `allowed_paths`, `forbidden_paths` | Scope of the change ([#10], [#11]).                                                         |
-| `overrides`                        | Built-in forbidden paths that a maintainer allowed for this run, with who and when ([#11]). |
-| `limits`                           | Budget, maximum duration, plan attempts, remediation rounds ([#19]).                        |
-| `received_at`                      | When the ingress accepted the trigger.                                                      |
+| Field                              | Meaning                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                           | The run identifier ([#20]).                                                                                                |
+| `source`                           | `label`, `schedule` or `command`.                                                                                          |
+| `delivery_id`                      | The `X-GitHub-Delivery` header of the triggering delivery, for a label ([#20]).                                            |
+| `repository`                       | Owner and name. It must be in `managed_repositories` ([ADR-0003]).                                                         |
+| `issue`                            | Number, title and body. Title and body are untrusted.                                                                      |
+| `requester`                        | Login of the sender of the label event ([ADR-0003]).                                                                       |
+| `authorized_by`                    | The rule that allowed the sender: static allow-list or repository role ([ADR-0003]).                                       |
+| `base`                             | Default branch and target commit ([#7]).                                                                                   |
+| `allowed_paths`, `forbidden_paths` | Scope of the change ([#10], [#11]).                                                                                        |
+| `overrides`                        | Entries of the built-in forbidden list that a maintainer lifted for one path each, in this run, with who and when ([#11]). |
+| `limits`                           | Budget, maximum duration, plan attempts, remediation rounds ([#19]).                                                       |
+| `received_at`                      | When the ingress accepted the trigger.                                                                                     |
 
 ### `plan.json`
 
@@ -1299,7 +1330,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
 | [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
 | [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                      | [Final Diff Gate](#final-diff-gate)                               |
-| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run. Whether path matching ignores case. Who may set an override, and where it is logged.                                                                                                                                | [Forbidden Paths](#forbidden-paths)                               |
+| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                | [Forbidden Paths](#forbidden-paths)                               |
 | [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                           | [Command Allowlist](#command-allowlist)                           |
 | [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                          | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
 | [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                             | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
@@ -1330,8 +1361,10 @@ Every issue below is open. Its proposal is described in the sections above, and 
   - [GitHub: blobs], [GitHub: trees], [GitHub: commits], [GitHub: references]
   - [GitHub: secrets in Actions], [GitHub: pull_request event], [GitHub: about workflows]
   - [GitHub: code owners], [GitHub: required reviews]
-- Git, Cargo and rustup: [gitattributes], [Cargo configuration], [Cargo build scripts], [Cargo manifest: build],
-  [rustup overrides]
+- Git, Cargo and rustup: [gitattributes], [gitmodules], [gitrepository-layout], [Git 2.2.1 release notes],
+  [Cargo configuration], [Cargo build scripts], [Cargo manifest: build], [Cargo: Cargo.lock], [rustup overrides]
+- GNU make 4.4.1, pre-commit v4.7.0 and prek v0.6.0: [GNU make: makefile names], [GNU make `read.c`],
+  [pre-commit `constants.py`], [prek: configuration], [prek: workspace]
 - Rust standard library, at commit `701bd4f`: [Rust std `time/mod.rs`], [Rust std `time/unsupported.rs`]
 - Decision Model candidates, checked on 2026-12-02: [Jev on AI/ML API], [OpenAI API: decisions]
 
@@ -1394,6 +1427,15 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [Cargo build scripts]: https://doc.rust-lang.org/cargo/reference/build-scripts.html
 [Cargo manifest: build]: https://doc.rust-lang.org/cargo/reference/manifest.html#the-build-field
 [rustup overrides]: https://rust-lang.github.io/rustup/overrides.html
+[gitmodules]: https://git-scm.com/docs/gitmodules
+[gitrepository-layout]: https://git-scm.com/docs/gitrepository-layout
+[Git 2.2.1 release notes]: https://github.com/git/git/blob/v2.56.1/Documentation/RelNotes/2.2.1.adoc
+[Cargo: Cargo.lock]: https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html
+[GNU make: makefile names]: https://www.gnu.org/software/make/manual/html_node/Makefile-Names.html
+[GNU make `read.c`]: https://cgit.git.savannah.gnu.org/cgit/make.git/tree/src/read.c?h=4.4.1#n240
+[pre-commit `constants.py`]: https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/constants.py
+[prek: configuration]: https://github.com/j178/prek/blob/v0.6.0/docs/configuration.md
+[prek: workspace]: https://github.com/j178/prek/blob/v0.6.0/docs/reference/workspace.md
 [Rust std `time/mod.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/mod.rs
 [Rust std `time/unsupported.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/unsupported.rs
 [Guo et al. 2017]: https://proceedings.mlr.press/v70/guo17a.html
