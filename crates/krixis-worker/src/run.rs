@@ -29,6 +29,10 @@
 //! | `KRIXIS_KILL_SWITCH`    | Variable | `off` lets runs call; any other value, or none, holds them.   |
 //! | `ARTIFACTS`             | R2       | The run artifacts, under `runs/<run_id>/`.                    |
 //!
+//! The GitHub App has its own bindings, read by [`crate::github`]: `GITHUB_APP_PRIVATE_KEY`
+//! (secret), `GITHUB_APP_CLIENT_ID` and `KRIXIS_FORK_OWNER` (variables). The loop does not hold
+//! the GitHub port yet (issues #14 and #20).
+//!
 //! The Anthropic key never reaches the Worker: AI Gateway holds it (BYOK). A missing gateway
 //! setting fails each model call with `CommandFailed`, and missing settings fail the event.
 //! Where the kill switch lives is open (issue #16): until then it is a variable, read with each

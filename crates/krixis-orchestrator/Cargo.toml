@@ -19,6 +19,9 @@ workspace = true
 # Object (krixis-worker) and the local runner (#23) share the loop, and each brings its storage, sandbox, artifact
 # store, clock and HTTP transport.
 [dependencies]
+# The base64url of the GitHub App JWT, and the body of the PEM block of its private key. The version that
+# krixis-sandbox-agent pins, without the SIMD engines and their unsafe code.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # The conversations of the agents, the model client trait, the price table and the AI Gateway request.
 krixis-agent = { path = "../krixis-agent" }
 # The run state machine, its events and commands, the identifiers and the decision record.
@@ -46,3 +49,6 @@ tracing = "0.1.44"
 pollster = "1.0.3"
 # Assertions that print a readable diff.
 similar-asserts = "2.0.0"
+# Captures the logs of the GitHub client, to check that no token reaches them. The version that
+# krixis-sandbox-agent pins.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }

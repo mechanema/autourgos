@@ -28,6 +28,8 @@ Step-by-step lessons for learning Krixis.
 Task-oriented guides for specific goals.
 
 - [Check your changes before a pull request](how-to/check-your-changes.md)
+- [Set up the GitHub App and the fork](how-to/set-up-github-app-and-fork.md): the deployment checklist of the factory's
+  GitHub App, its private key, its forks and the rulesets that require a human approval
 
 ## Reference
 

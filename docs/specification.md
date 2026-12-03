@@ -3,7 +3,7 @@
 Krixis is an agentic software factory in Rust on Cloudflare that turns an intent into a verified pull request. A
 human reviews every pull request and decides to merge it.
 
-Status: work in progress, last updated on 2026-12-02. The tracking issue is [#25].
+Status: work in progress, last updated on 2026-12-03. The tracking issue is [#25].
 
 ## How to Read This Specification
 
@@ -81,8 +81,8 @@ Decided by [ADR-0001], [ADR-0002] and [ADR-0003]. Proposed in [#9], [#17] and [#
    instructions. Decision Models read the same untrusted text, so injected text can sway them ([#9]). The agents can
    neither read nor change who is authorized ([ADR-0003]).
 4. **Least privilege at each hop.** Each component holds only the credentials its job needs. The sandbox holds none
-   ([ADR-0002]). Only the ingress holds the allow-lists ([ADR-0003]). GitHub tokens are minted per run, with the minimum
-   permissions ([#15]).
+   ([ADR-0002]). Only the ingress holds the allow-lists ([ADR-0003]). GitHub tokens are minted per write, for one
+   repository, with the minimum permissions ([#15]).
 5. **Every transition is auditable.** The run's Durable Object is the single source of truth for a run ([ADR-0001]).
    Transitions and decision records are append-only and tamper-evident ([#17]).
 
@@ -272,11 +272,11 @@ Decided by [ADR-0002] and [ADR-0003]. Proposed in [#7], [#12], [#14] and [#15].
 
 ### Who Holds Which Credential
 
-| Component                                  | Holds                                                                                                                                                                                                                                                      | Never holds                                                                                                                                             |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `krixis-ingress`                           | Webhook secret (Worker secret). Static allow-list and maintainer list (Worker configuration). Requester records (its own D1). Role lookup credential: a separate GitHub App with the "Metadata" permission (read) only. Producer side of the intake queue. | LLM keys, Decision Model keys, the factory's GitHub App key.                                                                                            |
-| `krixis-worker` and the run Durable Object | LLM provider keys or an AI Gateway token ([ADR-0002]). Decision Model keys ([ADR-0002]). The factory's GitHub App private key, in Workers Secrets or Secrets Store, and the per-run installation tokens ([#15]). R2 and D1 bindings.                       | Webhook secret, allow-lists, requester records, role lookup credential, producer side of the intake queue, any Cloudflare API token with "Queues Edit". |
-| Sandbox                                    | Nothing.                                                                                                                                                                                                                                                   | Every credential: no LLM key, no AI Gateway token, no Decision Model key, no GitHub token ([ADR-0002], [#7]).                                           |
+| Component                                  | Holds                                                                                                                                                                                                                                                                | Never holds                                                                                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `krixis-ingress`                           | Webhook secret (Worker secret). Static allow-list and maintainer list (Worker configuration). Requester records (its own D1). Role lookup credential: a separate GitHub App with the "Metadata" permission (read) only. Producer side of the intake queue.           | LLM keys, Decision Model keys, the factory's GitHub App key.                                                                                            |
+| `krixis-worker` and the run Durable Object | LLM provider keys or an AI Gateway token ([ADR-0002]). Decision Model keys ([ADR-0002]). The factory's GitHub App private key, as a Worker secret, and its installation tokens, minted per write and held in memory for that write only ([#15]). R2 and D1 bindings. | Webhook secret, allow-lists, requester records, role lookup credential, producer side of the intake queue, any Cloudflare API token with "Queues Edit". |
+| Sandbox                                    | Nothing.                                                                                                                                                                                                                                                             | Every credential: no LLM key, no AI Gateway token, no Decision Model key, no GitHub token ([ADR-0002], [#7]).                                           |
 
 - A Durable Object's `env` holds the bindings of the Worker that defines it. This is why the ingress is a Worker of its
   own ([ADR-0003]).
@@ -1270,19 +1270,120 @@ The ingress check of `managed_repositories` is decided ([ADR-0003]). The rest is
 
 ### Pull Requests from a Fork
 
-Proposed in [#15].
+Proposed in [#15]. The GitHub facts below were checked on 2026-12-03, against the GitHub documentation and the REST API
+description of GitHub, version 2026-03-10. `krixis-orchestrator` holds the client (its `github` module) and
+`krixis-worker` signs and sends. The deployment checklist is [Set up the GitHub App and the fork][how-to: GitHub App].
 
 - Commits go to a fork owned by the factory. Pull requests target the managed repository from that fork. For a
-  pull request across repositories, `head` takes the form `username:branch` ([GitHub: create a pull request]).
+  pull request across repositories, `head` takes the form `username:branch` ([GitHub: create a pull request]). The client
+  sends `<fork owner>:<run_id>` as `head`, a branch of the managed repository as `base`, and `maintainer_can_modify:
+  false`: the token of the managed repository has no write access to the fork ([create-pull-request: push to a fork]).
 - Workflows triggered from a fork get no secrets, except `GITHUB_TOKEN`, and that token is read-only in pull requests
   from forks ([GitHub: secrets in Actions], [GitHub: pull_request event]).
-- The control plane mints a GitHub App installation token per run, with the minimum permissions. GitHub lets the request
-  name the repositories (`repositories` or `repository_ids`) and the `permissions`. An installation token expires one
-  hour after it is created ([GitHub: installation tokens]).
-- The App private key lives in Workers Secrets or in Secrets Store.
+- The App private key lives in a Worker secret, `GITHUB_APP_PRIVATE_KEY`. Its client ID and the fork owner are Worker
+  variables.
 - Branch protection or rulesets on every managed repository require a human approval. The bot can neither approve nor
   bypass them.
-- The deployment documentation lists these settings as a checklist.
+- The deployment documentation lists these settings as a checklist: [Set up the GitHub App and the fork][how-to: GitHub
+  App].
+
+**Who owns the fork.** The operator creates it, in an account of the factory that owns no managed repository, under the
+name of the managed repository. The client refuses a fork owner that owns the managed repository.
+
+- Creating a fork through the API needs the `administration` permission (write), and an installation of the App on
+  every repository of the destination account ([GitHub: create a fork]). `administration` also edits rulesets and
+  branch protection, so the App never gets it.
+- Before each push, the client reads the fork with `GET /repos/{owner}/{repo}`, which needs `metadata: read` only, and
+  checks that `fork` is true and that `parent` is the managed repository, ignoring case.
+- Actions stay disabled on the fork, and the fork holds no secret: the factory pushes model-written code there.
+
+**One token or two.** Two, and one per write.
+
+- An installation token reaches the repositories of one installation, and an installation belongs to one account
+  ([GitHub: installation tokens]). The fork and the managed repository belong to two accounts, so no token reaches both
+  ([create-pull-request: push to a fork]).
+- Each write gets its own token, for one repository named in `repositories`, with the permissions of that write in
+  `permissions`:
+
+| Write             | Repository of the token | Permissions            |
+| ----------------- | ----------------------- | ---------------------- |
+| `Question`        | The managed repository  | `issues: write`        |
+| `Notice`          | The managed repository  | `issues: write`        |
+| `PushToFork`      | The fork                | `contents: write`      |
+| `OpenPullRequest` | The managed repository  | `pull_requests: write` |
+
+- Every token also has `metadata: read`. No token asks for `workflows`: GitHub refuses a reference update that touches a
+  workflow file without it ([GitHub: permissions for GitHub Apps]), behind the final diff gate.
+- The client checks the reply before it uses the token: one repository, the one asked for, and no permission beyond the
+  request and `metadata: read`. A wider token is never used.
+- The permissions of an App apply to all its installations, so the installation on the managed repositories also grants
+  `contents: write`. The client never asks for it there, and a test checks that only a token of the fork carries it.
+
+**Token lifetime.** An installation token expires one hour after it is created ([GitHub: installation tokens]). The
+client mints one per write, not per run.
+
+- A token is never stored: not in SQLite, R2, an artifact, a log, an error message or the sandbox. The memory of the
+  Durable Object is lost on eviction, and a run can last longer than an hour, so a token per run would have to be stored
+  or minted again anyway.
+- A write ends within one alarm, 15 minutes at most. The client stops using a token 20 minutes before it expires, then
+  revokes it when the write ends (`DELETE /installation/token`).
+- The token, the App JWT and the key never show in a `Debug` output or an error, and a test checks them, and the logs.
+- A write costs three more requests: the installation lookup (`GET /repos/{owner}/{repo}/installation`, with the JWT),
+  the token, and its revocation.
+
+**The App JWT.** Signed with `RS256`. `iat` is 60 seconds in the past, against clock drift, `exp` 9 minutes ahead,
+below the 10 minutes that GitHub accepts, and `iss` is the client ID, which GitHub recommends over the App ID
+([GitHub: App JWT]). Every request carries a `User-Agent` and `X-GitHub-Api-Version: 2026-03-10`
+([GitHub: API versions]).
+
+**Signing in Wasm.** The Worker signs with the Web Crypto API of the Workers runtime: RSASSA-PKCS1-v1_5 with SHA-256
+([Workers: Web Crypto]). It imports the key once per instance, as non-extractable and for signing only, and drops its
+bytes.
+
+- GitHub hands out the key as a PKCS#1 `RSAPrivateKey` PEM file ([GitHub: private keys]). Web Crypto imports an
+  RSASSA-PKCS1-v1_5 private key as `pkcs8` or `jwk` ([W3C: Web Cryptography API]), so the operator converts it once with
+  `openssl pkcs8 -topk8 -nocrypt`. The Worker refuses a PKCS#1 key with an error that names this step.
+- The `rsa` crate is not used. RUSTSEC-2023-0071, the Marvin attack, marks `rsa` 0.10.0 and later as patched, and 0.10.0
+  is published ([RUSTSEC-2023-0071]), so `cargo-audit` would not block it. The runtime's implementation still keeps RSA
+  arithmetic out of the Wasm module ([#21]), and lets the key stay non-extractable.
+
+**Where the key lives.** A Worker secret, named in `secrets.required`: `wrangler deploy` fails when it is missing
+([Wrangler: secrets configuration]). A Worker secret holds at most 5 KB ([Workers: limits]). `workers-rs` v0.9.0 also
+reads Secrets Store secrets (`Env::secret_store`, [workers-rs `secret_store.rs`]). A Secrets Store secret is an account
+secret, and the store is in beta, with one store per account ([Secrets Store: manage secrets]), while a Worker secret
+reaches this Worker only.
+
+**Human approval.** The bot cannot approve its own pull request: GitHub does not let an author approve their pull
+request ([GitHub: required reviews]). It cannot change a rule: it has no `administration` permission. It is on no bypass
+list.
+
+- Before it opens a pull request, the client reads the active rules of the base branch and their rulesets
+  (`GET /repos/{owner}/{repo}/rules/branches/{branch}` and `GET /repos/{owner}/{repo}/rulesets/{ruleset_id}`), with
+  `metadata: read` only ([GitHub: rules]). It opens the pull request only when a ruleset with a `pull_request` rule
+  requires at least one approval and its `current_user_can_bypass` is `never`.
+- Reading classic branch protection needs `administration: read`, so the client cannot see it, and rulesets in
+  `evaluate` mode are not returned. The checklist asks for an active ruleset.
+
+**The check point.** Every write goes through one client, and passes one check point after its routing and before any
+request. [#14] fills it with `managed_repositories` and the daily write cap. Until then it denies every write, and
+`WriteGitHub` fails with `CommandFailed` and an error that names [#14] and [#7].
+
+- The fork is checked through its managed repository: a push is checked against the managed repository of its run, and
+  its fork derives from it by a fixed rule and is checked at use.
+- The token of each write reaches one repository: a managed repository, or its fork. That is narrower than a token
+  whose repository selection equals `managed_repositories`.
+
+**Retries.** A `WriteGitHub` cut by an eviction comes back as `CommandFailed`, and the retry rule sends it again with
+the same idempotency key ([Run Orchestrator](#run-orchestrator)). Each write must find the one that already happened:
+
+- a comment ends with a hidden marker made of the `run_id` and the command id, and a retry looks for it on the issue
+  before it posts;
+- the branch of a run is its `run_id`. A retry reads the reference before it creates it. A 422 reply never counts as
+  done: when its errors carry the code `already_exists` ([GitHub: troubleshooting the REST API]), it only sends the
+  retry to that lookup;
+- a pull request is looked up by its `head` (`GET /repos/{owner}/{repo}/pulls?head=<owner>:<branch>`) before it opens;
+- [#7] keeps the commit identical on a retry: the same tree and parent, and author and committer dates taken from the
+  stored state, never from the clock of the retry.
 
 ## 10. Operations
 
@@ -1423,39 +1524,43 @@ From [ADR-0003]:
 
 Every issue below is open. Its proposal is described in the sections above, and is not decided yet.
 
-| Issue | Open points                                                                                                                                                                                                                                                                                                                           | Section                                                           |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
-| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
-| [#10] | The rules are implemented in `krixis-policy`, and wait for approval. [#7] must build the commit from the files that the gate read, or check the tree again.                                                                                                                                                                           | [Final Diff Gate](#final-diff-gate)                               |
-| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                | [Forbidden Paths](#forbidden-paths)                               |
-| [#12] | The first set of rules is proposed in the table. Which programs to add: deleting or moving a file needs a tool that the forbidden paths check, and `make` takes variables from its arguments, `SHELL` among them.                                                                                                                     | [Command Allowlist](#command-allowlist)                           |
-| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                          | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
-| [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                             | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
-| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `krixis/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
-| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                      | [Audit Trail](#audit-trail-and-retention)                         |
-| [#18] | The calibrated thresholds of each provider, model and rubric version ([#50]). The full question list of each rubric, and how many questions one call may carry ([#50], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                            | [Decision Gates](#decision-gates)                                 |
-| [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                             | [Run Lifecycle](#6-run-lifecycle)                                 |
-| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                     | [`run_id`](#run_id)                                               |
-| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                      | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
-| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                              | [Agent Context](#agent-context)                                   |
-| [#23] | The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                                                       | [Local Mode](#local-mode)                                         |
-| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                         | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
-| [#50] | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                    | [Decision Providers](#decision-providers)                         |
-| [#51] | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`.                                                                                                                                                                                                                       | [Sandbox](#sandbox)                                               |
+| Issue | Open points                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Section                                                           |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | [Git Flow](#git-flow)                                             |
+| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | [Hard Gates](#hard-gates)                                         |
+| [#10] | The rules are implemented in `krixis-policy`, and wait for approval. [#7] must build the commit from the files that the gate read, or check the tree again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | [Final Diff Gate](#final-diff-gate)                               |
+| [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                                                                                                                                                                                                                                                                                                                                                                                                                              | [Forbidden Paths](#forbidden-paths)                               |
+| [#12] | The first set of rules is proposed in the table. Which programs to add: deleting or moving a file needs a tool that the forbidden paths check, and `make` takes variables from its arguments, `SHELL` among them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | [Command Allowlist](#command-allowlist)                           |
+| [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
+| [#15] | Settled in [Pull Requests from a Fork](#pull-requests-from-a-fork): two tokens, one per write; a token per write that is never stored; a fork that the operator creates and the client checks. Still open: whether a token of the managed repository can open a pull request from a private fork, untested without a call to GitHub; a second App for the forks, so that no installation on a managed repository grants `contents: write`; a base branch whose name holds `/`, which the client refuses. The replies that the tests fake, to confirm on the first call to GitHub: `repository_selection` and the permissions of a token reply, `current_user_can_bypass` for an App token, rulesets of an organization read through the repository. | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
+| [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `krixis/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]).                                                                                                                                                                                                                                                                                                                                                                                                               | [Operations](#10-operations)                                      |
+| [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | [Audit Trail](#audit-trail-and-retention)                         |
+| [#18] | The calibrated thresholds of each provider, model and rubric version ([#50]). The full question list of each rubric, and how many questions one call may carry ([#50], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | [Decision Gates](#decision-gates)                                 |
+| [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                                                                                                                                                                                                                                                                                                                                                                                                                                           | [Run Lifecycle](#6-run-lifecycle)                                 |
+| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | [`run_id`](#run_id)                                               |
+| [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
+| [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | [Agent Context](#agent-context)                                   |
+| [#23] | The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | [Local Mode](#local-mode)                                         |
+| [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
+| [#50] | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | [Decision Providers](#decision-providers)                         |
+| [#51] | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | [Sandbox](#sandbox)                                               |
 
 ## References
 
 - Krixis: issues [#3] to [#24] and the tracking issue [#25]; [ADR-0001], [ADR-0002], [ADR-0003]
 - Cloudflare:
+  - [Workers: Web Crypto], [Workers: limits], [Wrangler: secrets configuration], [Secrets Store: manage secrets]
   - [Queues: batching and retries], [Queues: dead letter queues]
   - [Cron Triggers]
   - [R2 bucket locks]
   - [Workers OpenTelemetry export]
 - `workers-rs` v0.9.0: [release](https://github.com/cloudflare/workers-rs/releases/tag/v0.9.0),
-  [workers-rs `worker-macros`], [workers-rs `queue.rs`], [workers-rs `container.rs`]
+  [workers-rs `worker-macros`], [workers-rs `queue.rs`], [workers-rs `container.rs`], [workers-rs `secret_store.rs`]
+- Signing: [W3C: Web Cryptography API], [RUSTSEC-2023-0071], [create-pull-request: push to a fork]
 - GitHub:
-  - [GitHub: installation tokens], [GitHub: create a pull request]
+  - [GitHub: installation tokens], [GitHub: create a pull request], [GitHub: App JWT], [GitHub: private keys]
+  - [GitHub: create a fork], [GitHub: rules], [GitHub: permissions for GitHub Apps], [GitHub: API versions],
+    [GitHub: troubleshooting the REST API]
   - [GitHub: blobs], [GitHub: trees], [GitHub: commits], [GitHub: references]
   - [GitHub: secrets in Actions], [GitHub: pull_request event], [GitHub: about workflows]
   - [GitHub: code owners], [GitHub: required reviews]
@@ -1511,6 +1616,22 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [workers-rs `queue.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/queue.rs
 [workers-rs `container.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/container.rs
 [GitHub: installation tokens]: https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
+[GitHub: App JWT]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app
+[GitHub: private keys]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps
+[GitHub: create a fork]: https://docs.github.com/en/rest/repos/forks#create-a-fork
+[GitHub: rules]: https://docs.github.com/en/rest/repos/rules
+[GitHub: permissions for GitHub Apps]: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps
+[GitHub: API versions]: https://docs.github.com/en/rest/about-the-rest-api/api-versions
+[GitHub: troubleshooting the REST API]: https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api
+[how-to: GitHub App]: how-to/set-up-github-app-and-fork.md
+[create-pull-request: push to a fork]: https://github.com/peter-evans/create-pull-request/blob/b7e12f4cd17744801df77793f3a957539f56fe2c/docs/concepts-guidelines.md#pushing-to-a-fork-with-fine-grained-permissions
+[RUSTSEC-2023-0071]: https://rustsec.org/advisories/RUSTSEC-2023-0071.html
+[W3C: Web Cryptography API]: https://www.w3.org/TR/WebCryptoAPI/#rsassa-pkcs1-operations-import-key
+[Workers: Web Crypto]: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/
+[Workers: limits]: https://developers.cloudflare.com/workers/platform/limits/#environment-variables
+[Wrangler: secrets configuration]: https://developers.cloudflare.com/workers/wrangler/configuration/#secrets-configuration-property
+[Secrets Store: manage secrets]: https://developers.cloudflare.com/secrets-store/manage-secrets/
+[workers-rs `secret_store.rs`]: https://github.com/cloudflare/workers-rs/blob/v0.9.0/worker/src/secret_store.rs
 [GitHub: create a pull request]: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
 [GitHub: blobs]: https://docs.github.com/en/rest/git/blobs
 [GitHub: trees]: https://docs.github.com/en/rest/git/trees

@@ -23,7 +23,8 @@ krixis-agent = { path = "../krixis-agent" }
 krixis-core = { path = "../krixis-core" }
 # The decider trait: the Worker has no Decision Model provider yet (issue #50).
 krixis-decider = { path = "../krixis-decider" }
-# The run loop: the Durable Object only builds its ports and routes the events and the alarm.
+# The run loop, and the GitHub client: the Durable Object only builds its ports and routes the events and the
+# alarm.
 krixis-orchestrator = { path = "../krixis-orchestrator" }
 # The client of the sandbox agent, and the Container of the run.
 krixis-sandbox-client = { path = "../krixis-sandbox-client" }
@@ -36,6 +37,14 @@ thiserror = "2.0.21"
 # The code that `#[durable_object]` generates names the `wasm_bindgen` crate: the version that
 # workers-rs v0.9.0 requires. The SQLite storage calls `transactionSync` through it.
 wasm-bindgen = "0.2.130"
+# The Web Crypto API that signs the GitHub App JWT: `crypto.subtle` on the global scope, its key import and its
+# RSASSA-PKCS1-v1_5 signature. The version that workers-rs v0.9.0 requires, with the features it leaves out.
+web-sys = { version = "0.3.107", features = [
+  "Crypto",
+  "CryptoKey",
+  "SubtleCrypto",
+  "WorkerGlobalScope",
+] }
 # workers-rs v0.9.0: the version that docs/roadmap.md and ADR-0002 checked for `Container`.
 worker = "0.9.0"
 

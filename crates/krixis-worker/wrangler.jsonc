@@ -25,13 +25,19 @@
   // Not set here, see src/run.rs: AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_ID (variables), KRIXIS_RUN_SETTINGS (the
   // settings of the loop, as JSON text), and AI_GATEWAY_TOKEN, a secret: `wrangler secret put AI_GATEWAY_TOKEN`, or
   // `.dev.vars` locally. The Anthropic key never appears here: AI Gateway stores it (BYOK).
+  //
+  // Not set here either, see src/github.rs and docs/how-to/set-up-github-app-and-fork.md: GITHUB_APP_CLIENT_ID (the
+  // client ID of the factory's GitHub App) and KRIXIS_FORK_OWNER (the account that owns its forks), variables of each
+  // deployment, and GITHUB_APP_PRIVATE_KEY, the private key of the App converted to PKCS#8, a secret. Without them,
+  // every GitHub write fails; until issue #14 every write is denied anyway.
   "vars": {
     "KRIXIS_DEV_ROUTES": "enabled",
     "KRIXIS_KILL_SWITCH": "off"
   },
-  // The names of the secrets that the Worker reads, never their values: `wrangler dev` warns when one is missing.
+  // The names of the secrets that the Worker reads, never their values: `wrangler dev` warns when one is missing, and
+  // `wrangler deploy` fails.
   "secrets": {
-    "required": ["AI_GATEWAY_TOKEN"]
+    "required": ["AI_GATEWAY_TOKEN", "GITHUB_APP_PRIVATE_KEY"]
   },
   // The run artifacts, under runs/<run_id>/. `wrangler dev` simulates the bucket locally.
   "r2_buckets": [

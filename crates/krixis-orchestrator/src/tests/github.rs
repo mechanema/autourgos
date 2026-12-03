@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 
-//! Commands whose issue is not done yet fail clearly: `WriteGitHub` (issues #14 and #15), and a
+//! Commands whose issue is not done yet fail clearly: `WriteGitHub` (issues #14 and #7), and a
 //! `clarify` outcome while GitHub writes are off.
 
 use krixis_agent::ReplayClient;
@@ -42,9 +42,9 @@ fn write_github_fails_with_a_clear_error_and_never_silently() {
         "three attempts of the question, three of the notice"
     );
     assert!(
-        failures.iter().all(|failure| failure
-            .message
-            .contains("GitHub writes are not built yet (issues #14 and #15)")),
+        failures
+            .iter()
+            .all(|failure| failure.message.starts_with(crate::github::WRITES_OFF)),
         "{failures:?}"
     );
     let snapshot = harness.snapshot();
@@ -58,7 +58,10 @@ fn write_github_fails_with_a_clear_error_and_never_silently() {
         .context
         .and_then(|context| context.last_error)
         .expect("the last failure should be stored");
-    assert!(last.message.contains("#14"), "{last:?}");
+    assert!(
+        last.message.contains("#14") && last.message.contains("#7"),
+        "{last:?}"
+    );
 }
 
 #[test]

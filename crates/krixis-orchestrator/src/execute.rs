@@ -128,9 +128,7 @@ where
                 dispatch,
                 snapshot,
                 None,
-                format!(
-                    "GitHub writes are not built yet (issues #14 and #15): {write:?} did not run"
-                ),
+                format!("{}: {write:?} did not run", crate::github::WRITES_OFF),
             ),
             Command::SetTimer { .. }
             | Command::ClearTimer { .. }

@@ -65,7 +65,10 @@
 //!
 //! # What is not built yet
 //!
-//! - `WriteGitHub` (issues #14 and #15) fails with `CommandFailed` and a clear error.
+//! - `WriteGitHub` fails with `CommandFailed` and [`github::WRITES_OFF`]: the GitHub client of
+//!   [`github`] (issue #15) mints the tokens, but the check point of every write waits for issue
+//!   #14, and the commit through the Git Data API for issue #7. The client is not a port of the loop
+//!   yet: the intent carries no repository (issue #20).
 //! - The context strategy of issue #22: tool outputs are cut at [`Settings::output_limit`].
 //!
 //! Target: Wasm (`wasm32-unknown-unknown`) and native.
@@ -79,6 +82,7 @@ mod error;
 mod execute;
 pub mod final_diff;
 pub mod gateway;
+pub mod github;
 mod intent;
 pub mod layout;
 mod orchestrator;
