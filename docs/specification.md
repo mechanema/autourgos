@@ -128,6 +128,15 @@ flowchart LR
     cron -.-> d1
 ```
 
+The same components, grouped by the credentials they hold ([Trust Boundaries and Credentials](#5-trust-boundaries-and-credentials)).
+Components tagged SPEC are not built yet.
+
+![Krixis architecture: GitHub, the ingress Worker and the intake queue, the run Durable Object that holds the keys, the sandbox that holds nothing, run storage and the model providers](images/architecture.svg)
+
+Where they run on Cloudflare, and which Worker binds what:
+
+![Krixis on Cloudflare: the krixis-ingress Worker with its own D1 and secrets, the intake queue, the krixis-worker Worker with the run Durable Object, the sandbox Container with no internet, R2, D1 and AI Gateway](images/cloudflare-deployment.svg)
+
 ### Ingress Worker and Queue
 
 Decided by [ADR-0003]. Proposed in [#20].
