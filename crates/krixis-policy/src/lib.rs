@@ -5,8 +5,8 @@
 //!
 //! This crate holds rules of section 7 of the specification, "Gates": the forbidden paths, with
 //! the path normalization and the glob syntax that the final diff gate and the policy check of each
-//! tool call reuse, and the rules of the decision gates. Every rule is a pure function: it reads no
-//! clock and makes no call.
+//! tool call reuse, the command allowlist, and the rules of the decision gates. Every rule is a
+//! pure function: it reads no clock and makes no call.
 //!
 //! Target: Wasm (`wasm32-unknown-unknown`) and native.
 //!
@@ -42,6 +42,31 @@
 //!
 //! The run's Durable Object checks that the login of an override is a maintainer's: the crate
 //! takes it as an input.
+//!
+//! # Commands
+//!
+//! The rules of section 7, "Command Allowlist". [`check_command`] checks the argv of each command
+//! of the Coder against [`COMMAND_ALLOWLIST`], and returns a [`CommandVerdict`]: allow, review or
+//! deny. [`CommandVerdict::policy`] gives the [`PolicyVerdict`] of the tool call.
+//!
+//! 1. The program is a bare name, without `/`. An empty argv is denied.
+//! 2. Each [`CommandRule`] names a program, an optional subcommand, the denied arguments, and
+//!    whether the command needs review. The subcommand is the first argument: an option before it,
+//!    such as `cargo --config`, takes its place, so no rule matches. A command that no rule matches
+//!    is denied. No rule allows `git`: `git clone`, `git fetch` and `git push` reach GitHub, and the
+//!    control plane does them.
+//! 3. Each argument after the subcommand is checked, wherever it stands. `--name` denies the long
+//!    option, with its value and its abbreviations, `-x` denies a short option in any group,
+//!    `-name` denies that argument exactly, and `--` denies the end of the options. A denied
+//!    argument denies the command, even when its rule asks for review: the watchdog never sees it.
+//! 4. A review verdict asks [`tool_watchdog`]. Only a confident "safe" answer runs the command.
+//!
+//! The denied arguments of each rule are the ones that the specification lists for its program:
+//! they run another program, take configuration from the command line, write to a file that they
+//! name, or pass arguments on to another program. The allowlist does not contain the code of the
+//! change: `cargo test` runs it, and the sandbox contains it. A rule asks for review when its
+//! arguments hold a program of their own that no denied argument can check: a `sed` script runs
+//! commands and writes files.
 //!
 //! # The decision gates
 //!
@@ -130,6 +155,32 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! The allowlist runs `cargo test`, denies `find -exec`, `cargo install` and `git push`, and asks
+//! the tool watchdog about a `sed` script.
+//!
+//! ```
+//! use krixis_core::gate::PolicyVerdict;
+//! use krixis_policy::{CommandDenial, CommandVerdict, check_command};
+//!
+//! assert_eq!(check_command(&["cargo", "test"]).policy(), PolicyVerdict::Allow);
+//! assert_eq!(check_command(&["sed", "-n", "1,5p", "README.md"]).policy(), PolicyVerdict::Review);
+//!
+//! let CommandVerdict::Deny(CommandDenial::Argument { argument, .. }) =
+//!     check_command(&["find", ".", "-name", "*.rs", "-exec", "sh", "{}", ";"])
+//! else {
+//!     panic!("`find -exec` should be denied");
+//! };
+//! assert_eq!(argument, "-exec");
+//!
+//! let denial = CommandDenial::Unlisted { program: "cargo", subcommand: Some("install") };
+//! assert_eq!(check_command(&["cargo", "install", "ripgrep"]), CommandVerdict::Deny(denial));
+//! assert_eq!(
+//!     denial.to_string(),
+//!     r#"no rule of the command allowlist allows "cargo" "install""#,
+//! );
+//! assert_eq!(check_command(&["git", "push"]).policy(), PolicyVerdict::Deny);
+//! ```
+//!
 //! Example W-1 of the tool watchdog: a confident "safe" answer runs the command.
 //!
 //! ```
@@ -178,6 +229,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! [`PolicyVerdict`]: krixis_core::gate::PolicyVerdict
 //! [`Rubric`]: krixis_decider::Rubric
 //! [`ModelAnswers`]: krixis_decider::ModelAnswers
 //! [`Verdict`]: krixis_core::decision::Verdict
@@ -186,6 +238,7 @@
 extern crate alloc;
 
 mod ballot;
+mod command;
 mod error;
 mod forbidden;
 mod glob;
@@ -199,6 +252,7 @@ mod tool_watchdog;
 mod triage;
 
 pub use ballot::{Decision, Vote, VoteSource};
+pub use command::{COMMAND_ALLOWLIST, CommandDenial, CommandRule, CommandVerdict, check_command};
 pub use error::GateError;
 pub use forbidden::{
     BUILT_IN_FORBIDDEN_PATHS, Denial, FORBIDDEN_CASE, ForbiddenPaths, ForbiddenPathsError,

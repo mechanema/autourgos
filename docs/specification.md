@@ -697,16 +697,61 @@ mapping. It does not cover the code points that HFS+ ignores, or the short names
 
 Proposed in [#12].
 
-- A command is an argv array. The program is a bare name, without `/`.
-- Each rule names a program, an optional subcommand, the denied arguments, and whether the command needs review.
-- The verdict is allow, review or deny. A command that matches no rule is denied.
+`krixis-policy` checks the argv of each command of the Coder against the table below, before the sandbox runs it.
+
+- A command is an argv array. The program is a bare name, without `/`: the sandbox looks it up in `PATH` ([#6]). An
+  empty argv and a program that holds `/` are denied.
+- Each rule names a program, an optional subcommand, the denied arguments, and whether the command needs review. The
+  subcommand is the first argument. An option before it, such as `cargo --config` or `cargo +nightly`, takes its place,
+  so no rule matches. A program has one rule with no subcommand, or rules with a subcommand each, never both.
+- The verdict is allow, review or deny. A command that matches no rule is denied. A command that holds a denied
+  argument is denied, even when its rule asks for review: the watchdog never sees it.
 - Allowed programs can still run arbitrary code with some arguments, and the rules deny them. [#12] lists examples,
   checked against each tool's own help: `find -exec` runs a program, `rg --pre` runs a command on each file,
   `git diff --ext-diff` runs an external diff helper, and `git -c` and `cargo --config` override configuration that can
   name a command, such as a filter driver ([gitattributes]) or `build.rustc-wrapper` ([Cargo configuration]).
 - A review verdict asks the tool watchdog decision gate. It allows the command only on a confident "safe" answer. Any
   other answer blocks it ([#18]).
-- Commands that reach GitHub are denied in the sandbox. The control plane does them ([#7]).
+- Commands that reach GitHub are denied in the sandbox. The control plane does them ([#7]). No rule allows `git`, so
+  `git clone`, `git fetch`, `git pull` and `git push` are denied with the rest. The workspace is not a git repository:
+  the sandbox agent keeps its Git directory outside it ([#6]). And git runs the external diff helper that a
+  configuration names without `--ext-diff`, even for `git diff --no-index` ([git-diff(1)]), so no argument check makes
+  `git diff` safe.
+
+**Denied arguments.** A rule checks every argument after the program and its subcommand, wherever it stands: after
+`--`, and as the value of another option. An entry takes one of four forms:
+
+- `--name` denies the long option, with its value after `=`, and each abbreviation of it: GNU `getopt_long`, which sed
+  uses, and some git commands accept a unique prefix of a long option.
+- `-x`, one character, denies the short option `x` in any group of short options, such as `sed -ni`.
+- `-name`, several characters, denies that argument exactly, the way `find` takes its actions.
+- `--` denies that argument exactly: the arguments after it go to another program.
+
+The check fails closed: `rg -e -z` searches for `-z`, and is denied.
+
+**Review.** Each row lists the arguments that make its program run another program, take configuration from the
+command line, write to a file that they name, or pass arguments on to another program. A rule asks for review when its
+arguments hold a program of their own, which no denied argument can check: a `sed` script runs commands and writes
+files. The watchdog reads the whole argv, so the script must be in it.
+
+**What the allowlist does not contain.** The code of the change: `cargo build`, `cargo test` and `cargo run` compile and
+run it, build scripts and procedural macros included. The sandbox contains it, and holds no credential ([#7]). Cargo
+can also fetch a git dependency from GitHub once the Coder edits `Cargo.toml`. No argument check stops that: the sandbox
+egress does ([#51]).
+
+| Programs                                  | Subcommands                                                | Denied arguments                                                                           | Review | Why                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cat`, `grep`, `head`, `ls`, `tail`, `wc` |                                                            |                                                                                            | No     | Read files and list directories. None of their options runs a program or writes a file.                                                                                                                                                                                                         |
+| `find`                                    |                                                            | `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fls`, `-fprint`, `-fprint0`, `-fprintf` | No     | `-exec`, `-execdir`, `-ok` and `-okdir` run a command, `-delete` deletes files, and `-fls`, `-fprint`, `-fprint0` and `-fprintf` write to a file that they name ([find(1)]).                                                                                                                    |
+| `rg`                                      |                                                            | `--pre`, `--search-zip`, `-z`, `--hostname-bin`                                            | No     | `--pre` runs a command on each file, `--search-zip` runs the decompression programs that it finds in `PATH`, and `--hostname-bin` runs a program ([rg(1)]).                                                                                                                                     |
+| `cargo`                                   | `build`, `check`, `fmt`, `metadata`, `run`, `test`, `tree` | `--config`, `-Z`, `--manifest-path`                                                        | No     | `--config` sets any configuration value, `build.rustc-wrapper` included ([Cargo configuration]). `--manifest-path` names a manifest anywhere, outside the repository too ([Cargo: cargo build]). `-Z` turns on unstable features, which this table does not track ([Cargo: unstable features]). |
+| `cargo`                                   | `clippy`                                                   | `--config`, `-Z`, `--manifest-path`, `--`                                                  | No     | As the other `cargo` rules. `cargo clippy` passes the arguments after `--` to Clippy ([Clippy: usage]), which takes the options of the compiler: `-C linker` names a program ([rustc: codegen options]), and `@path` reads more options from a file ([rustc: command-line arguments]).          |
+| `cargo`                                   | `doc`                                                      | `--config`, `-Z`, `--manifest-path`, `--open`                                              | No     | As the other `cargo` rules. `--open` opens the documentation in a browser, a program that cargo runs ([Cargo: cargo doc]).                                                                                                                                                                      |
+| `sed`                                     |                                                            | `-i`, `--in-place`, `-f`, `--file`                                                         | Yes    | The script runs commands, reads and writes files: GNU sed has the `e`, `r` and `w` commands, which `--sandbox` turns off. `-f` reads the script from a file, out of the watchdog's sight, and `-i` edits files in place, outside the forbidden paths check of `write_file` ([sed(1)]).          |
+
+The `find`, `rg` and `sed` rows, and the reason to leave out `git`, cite the manual pages of Debian trixie, the base of
+the sandbox image ([#6]). The image installs git and the Debian base tools, not `cargo` or `rg` yet: the table lists
+what the Coder needs.
 
 ### Decision Gates
 
@@ -1331,7 +1376,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
 | [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                      | [Final Diff Gate](#final-diff-gate)                               |
 | [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                | [Forbidden Paths](#forbidden-paths)                               |
-| [#12] | The first set of rules, program by program.                                                                                                                                                                                                                                                                                           | [Command Allowlist](#command-allowlist)                           |
+| [#12] | The first set of rules is proposed in the table. Which programs to add: deleting or moving a file needs a tool that the forbidden paths check, and `make` takes variables from its arguments, `SHELL` among them.                                                                                                                     | [Command Allowlist](#command-allowlist)                           |
 | [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                          | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
 | [#15] | A pull request from a fork touches two repositories: the fork for contents, the managed repository for the pull request. One token for both, or two tokens? A token expires after one hour, and a run can last longer. Who owns the fork.                                                                                             | [Pull Requests from a Fork](#pull-requests-from-a-fork)           |
 | [#16] | Which Worker hosts the cron jobs, and which credentials they hold. Which GitHub API lists the App's own writes. Where the kill switch is stored, and how often a `Suspended` run checks it again. The stuck-run threshold. Whether removing `krixis/run` cancels the run: see [Removing the Label](#removing-the-label) ([ADR-0003]). | [Operations](#10-operations)                                      |
@@ -1436,6 +1481,16 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [pre-commit `constants.py`]: https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/constants.py
 [prek: configuration]: https://github.com/j178/prek/blob/v0.6.0/docs/configuration.md
 [prek: workspace]: https://github.com/j178/prek/blob/v0.6.0/docs/reference/workspace.md
+[find(1)]: https://manpages.debian.org/trixie/findutils/find.1.en.html
+[rg(1)]: https://manpages.debian.org/trixie/ripgrep/rg.1.en.html
+[git-diff(1)]: https://manpages.debian.org/trixie/git-man/git-diff.1.en.html
+[sed(1)]: https://manpages.debian.org/trixie/sed/sed.1.en.html
+[Cargo: cargo build]: https://doc.rust-lang.org/cargo/commands/cargo-build.html#manifest-options
+[Cargo: cargo doc]: https://doc.rust-lang.org/cargo/commands/cargo-doc.html
+[Cargo: unstable features]: https://doc.rust-lang.org/cargo/reference/unstable.html
+[Clippy: usage]: https://doc.rust-lang.org/clippy/usage.html
+[rustc: codegen options]: https://doc.rust-lang.org/rustc/codegen-options/index.html#linker
+[rustc: command-line arguments]: https://doc.rust-lang.org/rustc/command-line-arguments.html#path-load-command-line-flags-from-a-path
 [Rust std `time/mod.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/mod.rs
 [Rust std `time/unsupported.rs`]: https://github.com/rust-lang/rust/blob/701bd4f5996f63654abb452e6c2886580d2c552e/library/std/src/sys/time/unsupported.rs
 [Guo et al. 2017]: https://proceedings.mlr.press/v70/guo17a.html
