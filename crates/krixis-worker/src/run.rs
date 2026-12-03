@@ -3,31 +3,74 @@
 
 //! The run Durable Object, one per `run_id`, and the sandbox Container it owns.
 //!
-//! This holds only what the sandbox needs: [`RunObject::sandbox`] starts the container with
-//! internet access off and waits for the agent. The state machine of the run lives in
-//! `krixis-core` ([ADR-0001]).
+//! The object runs the loop of `krixis-orchestrator` ([ADR-0001]): this module only builds its
+//! ports — the SQLite storage of the object, AI Gateway, the Container, R2 and the clock — and
+//! routes the events and the alarm to it.
 //!
-//! For local development, `POST /sandbox/smoke` runs fixed probes against the sandbox. It takes
-//! no input: no argv, no path. `src/lib.rs` routes to it only when `KRIXIS_DEV_ROUTES` is
-//! `enabled`.
+//! - `POST /events` applies one event of the queue consumer (issue #20): a JSON [`Delivery`]. It
+//!   runs no command: it stores the event, then sets the alarm.
+//! - The alarm is the only handler that runs commands, one wake at a time. It catches its own
+//!   errors and always sets a new alarm, so a run does not stop after the 6 retries that the
+//!   platform gives a failing alarm handler.
+//! - The single alarm of the object is set to the earliest row of the schedule table.
+//!
+//! The object is not a public endpoint. For local development, `POST /sandbox/smoke` runs fixed
+//! probes against the sandbox; `src/lib.rs` routes to it, and to `POST /events`, only when
+//! `KRIXIS_DEV_ROUTES` is `enabled`.
+//!
+//! # Configuration
+//!
+//! | Binding                 | Kind     | Holds                                                         |
+//! | ----------------------- | -------- | ------------------------------------------------------------- |
+//! | `AI_GATEWAY_TOKEN`      | Secret   | The AI Gateway token: the only credential of model calls.     |
+//! | `AI_GATEWAY_ACCOUNT_ID` | Variable | The Cloudflare account of the gateway.                        |
+//! | `AI_GATEWAY_ID`         | Variable | The gateway.                                                  |
+//! | `KRIXIS_RUN_SETTINGS`   | Variable | The settings of the loop, as JSON text: model, prices, gates. |
+//! | `KRIXIS_KILL_SWITCH`    | Variable | `off` lets runs call; any other value, or none, holds them.   |
+//! | `ARTIFACTS`             | R2       | The run artifacts, under `runs/<run_id>/`.                    |
+//!
+//! The Anthropic key never reaches the Worker: AI Gateway holds it (BYOK). A missing gateway
+//! setting fails each model call with `CommandFailed`, and missing settings fail the event.
+//! Where the kill switch lives is open (issue #16): until then it is a variable, read with each
+//! event, that fails closed.
 //!
 //! [ADR-0001]: https://github.com/mechanema/krixis/blob/main/docs/adr/0001-orchestrator-durable-object.md
 
+use core::cell::Cell;
 use core::time::Duration;
 
+use krixis_core::id::EventId;
+use krixis_core::run::{Event, KillSwitch, Start};
+use krixis_core::units::Timestamp;
+use krixis_orchestrator::{Intent, LoopError, Orchestrator, Ports, Report, Settings};
 use krixis_sandbox_client::container::{self, AGENT_BINARY, ContainerTransport};
 use krixis_sandbox_client::protocol::{
     Content, DiffRequest, ExecRequest, JobEnd, JobId, JobState, JobStatus, ReadRequest,
     WriteRequest,
 };
 use krixis_sandbox_client::{ClientError, SandboxClient};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use worker::{
-    Date, Delay, DurableObject, Env, Method, Request, Response, Result, State, durable_object,
+    Date, Delay, DurableObject, Env, Method, Request, Response, Result, State, console_error,
+    console_log, durable_object,
 };
+
+use crate::ports::{
+    ARTIFACTS_BINDING, ContainerSandbox, ModelPort, NoDecider, R2Artifacts, WorkerClock,
+};
+use crate::storage::SqlStore;
 
 /// The path of the smoke probes on the Durable Object.
 pub const SMOKE_PATH: &str = "/sandbox/smoke";
+/// The path of the events on the Durable Object.
+pub const EVENTS_PATH: &str = "/events";
+/// The variable that holds the settings of the loop, as JSON text.
+const SETTINGS_VAR: &str = "KRIXIS_RUN_SETTINGS";
+/// The variable of the kill switch, until issue #16 decides where it lives.
+const KILL_SWITCH_VAR: &str = "KRIXIS_KILL_SWITCH";
+/// The delay before the next alarm when a wake fails: the next wake goes on from the stored
+/// state.
+const RETRY_AFTER_FAILURE_MS: u64 = 30_000;
 
 /// How many times the Durable Object asks the agent whether it is up, after a start.
 const READY_ATTEMPTS: u32 = 100;
@@ -42,25 +85,233 @@ const EGRESS_PROBE_ADDRESS: &str = "1.1.1.1:443";
 /// The file that the smoke probes write and read back.
 const SMOKE_FILE: &str = "smoke/hello.txt";
 
+/// An event that the queue consumer delivers to the run.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Delivery {
+    /// The intent: it creates the run.
+    Start {
+        /// The event id: the delivery id of the webhook.
+        id: EventId,
+        /// The intent of the run.
+        intent: Intent,
+        /// The limits and the settings of the run.
+        start: Start,
+    },
+    /// Any other event, such as `HumanReplied` or `LabelRemoved`.
+    Event {
+        /// The event id: the delivery id of the webhook.
+        id: EventId,
+        /// The event.
+        event: Event,
+    },
+}
+
 /// The run Durable Object.
 #[durable_object]
 pub struct RunObject {
     state: State,
+    env: Env,
+    /// Whether a wake runs in this instance: the host of the loop runs one wake at a time.
+    waking: Cell<bool>,
 }
 
 impl DurableObject for RunObject {
-    fn new(state: State, _env: Env) -> Self {
-        Self { state }
+    fn new(state: State, env: Env) -> Self {
+        if let Err(error) = SqlStore::new(state.storage()).create_tables() {
+            console_error!("cannot create the tables of the run: {error}");
+        }
+        Self {
+            state,
+            env,
+            waking: Cell::new(false),
+        }
     }
 
-    async fn fetch(&self, req: Request) -> Result<Response> {
-        if req.method() != Method::Post || req.path() != SMOKE_PATH {
+    async fn fetch(&self, mut req: Request) -> Result<Response> {
+        if req.method() != Method::Post {
             return Response::error("Not Found", 404);
         }
-        match self.smoke().await {
-            Ok(report) => Response::from_json(&report),
-            Err(err) => Response::error(format!("sandbox smoke check failed: {err}"), 502),
+        match req.path().as_str() {
+            SMOKE_PATH => match self.smoke().await {
+                Ok(report) => Response::from_json(&report),
+                Err(err) => Response::error(format!("sandbox smoke check failed: {err}"), 502),
+            },
+            EVENTS_PATH => {
+                let Ok(delivery) = req.json::<Delivery>().await else {
+                    return Response::error("the body is not an event delivery", 400);
+                };
+                match self.receive(delivery).await {
+                    Ok(report) => Response::from_json(&summary(&report)),
+                    Err(error) => {
+                        console_error!("the event was not applied: {error}");
+                        Response::error(format!("the event was not applied: {error}"), 500)
+                    }
+                }
+            }
+            _ => Response::error("Not Found", 404),
         }
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        if self.waking.replace(true) {
+            // The wake that runs sets the next alarm when it ends.
+            return Response::ok("a wake runs");
+        }
+        let woken = self.wake().await;
+        self.waking.set(false);
+        let next = match woken {
+            Ok(report) => {
+                log(&report);
+                report.next_alarm
+            }
+            Err(error) => {
+                console_error!("the wake stopped: {error}");
+                Some(
+                    Timestamp(Date::now().as_millis())
+                        .saturating_add(krixis_core::units::DurationMs(RETRY_AFTER_FAILURE_MS)),
+                )
+            }
+        };
+        // The handler catches its own errors: a failing alarm handler is retried 6 times only.
+        if let Err(error) = self.set_alarm(next).await {
+            console_error!("cannot set the next alarm: {error}");
+        }
+        Response::ok("")
+    }
+}
+
+impl RunObject {
+    /// Applies one delivery, then sets the alarm to the earliest row of the schedule table.
+    async fn receive(&self, delivery: Delivery) -> core::result::Result<Report, String> {
+        let settings = self.settings()?;
+        let kill_switch = self.kill_switch();
+        let store = SqlStore::new(self.state.storage());
+        let model = ModelPort::from_env(&self.env);
+        let sandbox = ContainerSandbox::new(&self.state);
+        let artifacts = self.artifacts()?;
+        let decider = NoDecider::new();
+        let orchestrator = Orchestrator::new(
+            Ports {
+                store: &store,
+                model: &model,
+                sandbox: &sandbox,
+                decider: &decider,
+                artifacts: &artifacts,
+                clock: &WorkerClock,
+            },
+            &settings,
+        );
+        let report = match delivery {
+            Delivery::Start { id, intent, start } => {
+                orchestrator.start(id, intent, start, kill_switch).await
+            }
+            Delivery::Event { id, event } => orchestrator.deliver(id, event, kill_switch),
+        }
+        .map_err(|error: LoopError| error.to_string())?;
+        log(&report);
+        self.set_alarm(report.next_alarm)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(report)
+    }
+
+    /// One wake of the loop: the due timers, the attempts that started, the commands that wait.
+    async fn wake(&self) -> core::result::Result<Report, String> {
+        let settings = self.settings()?;
+        let store = SqlStore::new(self.state.storage());
+        let model = ModelPort::from_env(&self.env);
+        let sandbox = ContainerSandbox::new(&self.state);
+        let artifacts = self.artifacts()?;
+        let decider = NoDecider::new();
+        let orchestrator = Orchestrator::new(
+            Ports {
+                store: &store,
+                model: &model,
+                sandbox: &sandbox,
+                decider: &decider,
+                artifacts: &artifacts,
+                clock: &WorkerClock,
+            },
+            &settings,
+        );
+        orchestrator
+            .wake(self.kill_switch())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Sets the single alarm of the object to `due`, or deletes it.
+    async fn set_alarm(&self, due: Option<Timestamp>) -> Result<()> {
+        let storage = self.state.storage();
+        match due {
+            Some(due) => {
+                let due = i64::try_from(due.0)
+                    .map_err(|_| worker::Error::RustError(format!("due time {due} too large")))?;
+                storage.set_alarm(due).await
+            }
+            None => storage.delete_alarm().await,
+        }
+    }
+
+    /// The settings of the loop, from their variable.
+    fn settings(&self) -> core::result::Result<Settings, String> {
+        let text = self
+            .env
+            .var(SETTINGS_VAR)
+            .map_err(|_| format!("the variable {SETTINGS_VAR} is not set"))?
+            .to_string();
+        serde_json::from_str(&text).map_err(|error| format!("{SETTINGS_VAR} is invalid: {error}"))
+    }
+
+    /// The kill switch, as the variable sets it. It fails closed: only `off` lets the run call.
+    fn kill_switch(&self) -> KillSwitch {
+        match self.env.var(KILL_SWITCH_VAR) {
+            Ok(value) if value.to_string() == "off" => KillSwitch::Off,
+            _ => KillSwitch::On,
+        }
+    }
+
+    fn artifacts(&self) -> core::result::Result<R2Artifacts, String> {
+        self.env
+            .bucket(ARTIFACTS_BINDING)
+            .map(R2Artifacts::new)
+            .map_err(|error| format!("the R2 binding {ARTIFACTS_BINDING} is missing: {error}"))
+    }
+}
+
+/// What the answer to a delivery says.
+#[derive(Debug, Serialize)]
+struct Summary {
+    phase: Option<&'static str>,
+    next_alarm: Option<u64>,
+    dropped: Vec<String>,
+}
+
+fn summary(report: &Report) -> Summary {
+    Summary {
+        phase: report.phase.map(|phase| phase.name()),
+        next_alarm: report.next_alarm.map(|due| due.0),
+        dropped: report.dropped.clone(),
+    }
+}
+
+/// Logs what a call of the loop did. The D1 run index (`UpdateRunIndex`) is not built yet: the
+/// state changes go to the logs.
+fn log(report: &Report) {
+    for phase in &report.phase_changes {
+        console_log!("the run is now {}", phase.name());
+    }
+    for dropped in &report.dropped {
+        console_log!("{dropped}");
+    }
+    for failure in &report.failures {
+        console_error!(
+            "attempt {} of command {} failed: {}",
+            failure.attempt,
+            failure.command,
+            failure.message
+        );
     }
 }
 

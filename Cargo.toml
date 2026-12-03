@@ -11,6 +11,7 @@ members = [
   "crates/krixis-core",
   "crates/krixis-decider",
   "crates/krixis-ingress",
+  "crates/krixis-orchestrator",
   "crates/krixis-policy",
   "crates/krixis-sandbox-agent",
   "crates/krixis-sandbox-client",
