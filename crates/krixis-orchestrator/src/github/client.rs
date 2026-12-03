@@ -8,7 +8,10 @@
 //! The question and the notice are issue comments (issue #14). Each one ends with the hidden
 //! marker of its command ([`marker`](super::marker)), and the client looks for that marker on the
 //! issue before it posts, so that a retry finds the comment of an earlier attempt instead of
-//! posting it twice.
+//! posting it twice. The marker is predictable, so the client trusts only a comment whose
+//! `performed_via_github_app.client_id` is the client ID of its App: GitHub sets that field, and a
+//! user cannot. Should GitHub leave it out, a retry posts the comment again: a duplicate, never a
+//! comment hidden by a planted marker.
 //!
 //! Checked against the REST API description of GitHub, version 2026-03-10, on 2026-12-03:
 //! `GET /repos/{owner}/{repo}/issues/{issue_number}/comments` takes `per_page` (at most 100) and
@@ -225,8 +228,8 @@ impl<H: GitHubHttp, K: Signer, G: WriteGuard> GitHubClient<H, K, G> {
                 )
                 .await?;
             let reply = expect_status(reply, 200, what)?;
-            let (found, count) =
-                scan_comments(&reply.body, marker).map_err(|error| GitHubError::Decode {
+            let (found, count) = scan_comments(&reply.body, marker, self.settings.app_client_id())
+                .map_err(|error| GitHubError::Decode {
                     what,
                     detail: error.to_string(),
                 })?;

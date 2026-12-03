@@ -109,9 +109,11 @@ impl FakeGitHub {
             }
             Method::Post => {
                 let mut comments = self.comments.borrow_mut();
+                // GitHub records the App whose token posted the comment.
                 let comment = json!({
                     "id": 1_000 + comments.len(),
                     "body": body.and_then(|body| body["body"].as_str()),
+                    "performed_via_github_app": {"id": 1, "client_id": "Iv23liTEST"},
                 });
                 comments.push(comment.clone());
                 Some(reply(201, &comment))
@@ -481,7 +483,11 @@ fn the_marker_is_looked_for_on_every_page_of_a_long_issue() {
     let mut comments: Vec<Value> = (0..150)
         .map(|id| json!({"id": id, "body": "a human comment"}))
         .collect();
-    comments.push(json!({"id": 150, "body": format!("{TEXT}\n\n{marker}")}));
+    comments.push(json!({
+        "id": 150,
+        "body": format!("{TEXT}\n\n{marker}"),
+        "performed_via_github_app": {"id": 1, "client_id": "Iv23liTEST"},
+    }));
     let github = commenting(comments);
     let signer = FakeSigner::default();
     let cap = MemoryCap::default();
@@ -492,6 +498,32 @@ fn the_marker_is_looked_for_on_every_page_of_a_long_issue() {
 
     assert_eq!(written.expect("found"), Written::Found);
     assert_eq!(github.comment_bodies().len(), 151, "nothing is posted");
+}
+
+#[test]
+fn a_marker_planted_by_someone_else_does_not_hide_the_comment() {
+    // Arrange: someone who can comment on the issue posts the marker of the command first.
+    let marker = super::marker(&run_id(), CommandId(7));
+    let planted = format!("Nothing to see.\n\n{marker}");
+    let github = commenting(vec![
+        json!({"id": 1, "body": planted, "user": {"login": "someone", "type": "User"}}),
+        json!({"id": 2, "body": planted, "performed_via_github_app": {"id": 9, "client_id": "Iv23liOTHER"}}),
+    ]);
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+
+    // Act
+    let first = write(&client, &GitHubWrite::Question);
+    let retry = write(&client, &GitHubWrite::Question);
+
+    // Assert: the factory posts its own comment once, and its retry finds that one.
+    assert_eq!(first.expect("posted"), Written::Created);
+    assert_eq!(retry.expect("found"), Written::Found);
+    let bodies = github.comment_bodies();
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    assert_eq!(bodies[2], format!("{TEXT}\n\n{marker}"));
 }
 
 #[test]
