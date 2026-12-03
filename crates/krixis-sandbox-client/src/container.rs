@@ -120,7 +120,7 @@ impl ContainerTransport {
         });
         if let Some(body) = request.body {
             let headers = Headers::new();
-            headers.set("content-type", "application/json")?;
+            headers.set("content-type", request.content_type)?;
             init.with_headers(headers);
             init.with_body(Some(Uint8Array::from(body.as_slice()).into()));
         }

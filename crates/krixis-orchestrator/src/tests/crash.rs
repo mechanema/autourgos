@@ -234,9 +234,11 @@ fn a_long_job_is_polled_on_the_next_wakes() {
     // Act
     harness.run_to_rest();
 
-    // Assert: each of the four gates is started once and polled once.
-    assert_eq!(harness.sandbox.calls_of("exec").len(), 4);
-    assert_eq!(harness.sandbox.calls_of("poll").len(), 4);
+    // Assert: each gate that runs a job is started once and polled once. The secret scan is one
+    // call, with no job.
+    assert_eq!(harness.sandbox.calls_of("exec").len(), 3);
+    assert_eq!(harness.sandbox.calls_of("poll").len(), 3);
+    assert_eq!(harness.sandbox.calls_of("secret-scan").len(), 1);
     assert_eq!(
         harness
             .snapshot()

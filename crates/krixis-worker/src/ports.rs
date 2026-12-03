@@ -23,7 +23,7 @@ use krixis_orchestrator::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxE
 use krixis_sandbox_client::container::{self, ContainerTransport};
 use krixis_sandbox_client::protocol::{
     BaselineResponse, DiffRequest, ExecRequest, JobId, JobStatus, ReadRequest, ReadResponse,
-    WriteRequest, WriteResponse,
+    SecretScanResponse, WriteRequest, WriteResponse,
 };
 use krixis_sandbox_client::{ClientError, SandboxClient};
 use worker::js_sys::Uint8Array;
@@ -149,6 +149,14 @@ impl Sandbox for ContainerSandbox<'_> {
         self.client()
             .await?
             .diff(request)
+            .await
+            .map_err(sandbox_error)
+    }
+
+    async fn secret_scan(&self, patch: &[u8]) -> Result<SecretScanResponse, SandboxError> {
+        self.client()
+            .await?
+            .secret_scan(patch.to_vec())
             .await
             .map_err(sandbox_error)
     }

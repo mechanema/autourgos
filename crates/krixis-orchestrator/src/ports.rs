@@ -11,7 +11,7 @@
 use krixis_core::units::Timestamp;
 use krixis_sandbox_agent::protocol::{
     BaselineResponse, DiffRequest, ErrorCode, ExecRequest, JobId, JobStatus, ReadRequest,
-    ReadResponse, WriteRequest, WriteResponse,
+    ReadResponse, SecretScanResponse, WriteRequest, WriteResponse,
 };
 
 /// The sandbox agent of the run, `krixis-sandbox-agent`, with its protocol.
@@ -68,6 +68,15 @@ pub trait Sandbox {
     /// Returns a [`SandboxError`] when the agent cannot be reached, has no baseline, or the patch
     /// is larger than the limit.
     async fn diff(&self, request: &DiffRequest) -> Result<Vec<u8>, SandboxError>;
+
+    /// The secret scan of the `SecretScan` hard gate, on the lines that `patch` adds. The agent
+    /// fixes the scanner, its arguments and its configuration: the request carries the patch only.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached, cannot read the patch, or the
+    /// scanner gives no verdict.
+    async fn secret_scan(&self, patch: &[u8]) -> Result<SecretScanResponse, SandboxError>;
 }
 
 /// A sandbox call that failed.

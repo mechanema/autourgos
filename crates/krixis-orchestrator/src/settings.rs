@@ -99,11 +99,15 @@ impl SandboxSettings {
     }
 }
 
-/// The argv of each hard gate that runs in the sandbox.
+/// The argv of the format, lint and test hard gates, which run in the sandbox.
 ///
 /// A gate with no command fails its `CallSandbox` with a clear error: no default runs in its place.
-/// Where a managed repository declares its commands is open (issue #24), and so is the secret
-/// scanner (issue #9).
+/// Where a managed repository declares its commands is open (issue #24).
+///
+/// The secret scan has no command here (issue #9). The sandbox agent runs gitleaks with an argv
+/// and a configuration fixed in its image, on the stored patch: an argv from the settings or from
+/// a managed repository could name another configuration, an ignore file, a baseline or another
+/// program, and silence the gate.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HardGateCommands {
     /// The formatter, in check mode, such as `cargo fmt --all -- --check`.
@@ -115,22 +119,18 @@ pub struct HardGateCommands {
     /// The test suite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Vec<String>>,
-    /// The secret scanner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_scan: Option<Vec<String>>,
 }
 
 impl HardGateCommands {
-    /// The argv of `gate`, if it has one. The final diff gate runs in the control plane, never in
-    /// the sandbox.
+    /// The argv of `gate`, if it has one. The secret scan has none: the sandbox agent fixes it.
+    /// The final diff gate runs in the control plane, never in the sandbox.
     #[must_use]
     pub fn of(&self, gate: HardGate) -> Option<&[String]> {
         match gate {
             HardGate::Format => self.format.as_deref(),
             HardGate::Lint => self.lint.as_deref(),
             HardGate::Tests => self.tests.as_deref(),
-            HardGate::SecretScan => self.secret_scan.as_deref(),
-            HardGate::FinalDiff => None,
+            HardGate::SecretScan | HardGate::FinalDiff => None,
         }
     }
 }

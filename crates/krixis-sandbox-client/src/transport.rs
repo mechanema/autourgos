@@ -26,8 +26,14 @@ pub struct HttpRequest {
     pub method: Method,
     /// The path and the query, such as `/v1/jobs/j1?wait_ms=1000`.
     pub path: String,
-    /// A JSON body.
+    /// The body: JSON, or the raw patch of the secret scan.
     pub body: Option<Vec<u8>>,
+    /// The content type of the body: [`protocol::JSON_CONTENT_TYPE`], or
+    /// [`protocol::PATCH_CONTENT_TYPE`] for the patch.
+    ///
+    /// [`protocol::JSON_CONTENT_TYPE`]: krixis_sandbox_agent::protocol::JSON_CONTENT_TYPE
+    /// [`protocol::PATCH_CONTENT_TYPE`]: krixis_sandbox_agent::protocol::PATCH_CONTENT_TYPE
+    pub content_type: &'static str,
 }
 
 /// An answer of the agent.

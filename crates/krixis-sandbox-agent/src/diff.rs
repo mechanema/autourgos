@@ -238,6 +238,7 @@ async fn read_prefix(mut stream: impl AsyncRead + Unpin, limit: u64, drain: Drai
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::process::Command;
 
@@ -245,6 +246,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{DiffError, Differ};
+    use crate::added::AddedLines;
 
     struct Fixture {
         _state: TempDir,
@@ -371,6 +373,59 @@ mod tests {
             fs::read(copy.path().join("blob.bin")).expect("should read"),
             changed
         );
+    }
+
+    #[tokio::test]
+    async fn the_secret_scan_reads_the_patch_that_git_writes() {
+        // Arrange: every kind of change that the scan must read or skip.
+        let fixture = Fixture::new();
+        fs::write(fixture.ws().join("a.txt"), "one\ntwo\nthree\n").expect("should write");
+        fs::write(fixture.ws().join("gone.txt"), "bye\n").expect("should write");
+        fs::write(fixture.ws().join("run.sh"), "echo hi\n").expect("should write");
+        fs::write(fixture.ws().join("end.txt"), "first\nlast").expect("should write");
+        fixture
+            .differ
+            .record_baseline()
+            .await
+            .expect("should record the baseline");
+        fs::write(fixture.ws().join("a.txt"), "one\n2\nthree\n").expect("should write");
+        fs::write(fixture.ws().join("my notes.txt"), "note one\nnote two\n").expect("should write");
+        fs::write(fixture.ws().join("caf\u{e9}.txt"), "bonjour\n").expect("should write");
+        fs::remove_file(fixture.ws().join("gone.txt")).expect("should remove");
+        fs::set_permissions(
+            fixture.ws().join("run.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("should make the script executable");
+        let binary: Vec<u8> = (0_u8..=255).cycle().take(2048).collect();
+        fs::write(fixture.ws().join("blob.bin"), binary).expect("should write");
+        fs::write(fixture.ws().join("end.txt"), "first\nchanged").expect("should write");
+
+        // Act
+        let patch = fixture.differ.diff(1024 * 1024).await.expect("should diff");
+        let added = AddedLines::read(&patch).expect("should read the patch that git writes");
+
+        // Assert
+        let lines = u64::try_from(added.text().iter().filter(|byte| **byte == b'\n').count())
+            .expect("should fit");
+        let located: Vec<(&str, u64)> = (1..=lines).filter_map(|line| added.locate(line)).collect();
+        assert_eq!(
+            located,
+            vec![
+                ("a.txt", 2),
+                ("\"caf\\303\\251.txt\"", 1),
+                ("end.txt", 2),
+                ("my notes.txt", 1),
+                ("my notes.txt", 2),
+            ]
+        );
+        assert_eq!(added.count(), 5);
+        let refused: Vec<&str> = added
+            .refused()
+            .iter()
+            .map(|file| file.file.as_str())
+            .collect();
+        assert_eq!(refused, vec!["blob.bin"]);
     }
 
     #[tokio::test]

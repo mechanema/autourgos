@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! krixis-sandbox-agent [--listen ADDR] [--workspace DIR] [--state-dir DIR]
+//!                      [--gitleaks PATH] [--gitleaks-config PATH]
 //! krixis-sandbox-agent probe-tcp ADDR [--timeout-ms N]
 //! krixis-sandbox-agent --help | --version
 //! ```
@@ -12,6 +13,10 @@
 //! `probe-tcp` exits with 0 when a TCP connection to `ADDR` opens, and with 1 otherwise. A run's
 //! Durable Object uses it to check that a container started with `enable_internet(false)` has no
 //! direct egress.
+//!
+//! `--gitleaks` and `--gitleaks-config` name the secret scanner and its configuration. The image
+//! of the sandbox sets them, through the defaults: each must belong to root, with its directory,
+//! and be writable by no one else ([`crate::scan`]).
 
 use core::time::Duration;
 use std::net::SocketAddr;
@@ -23,6 +28,7 @@ use crate::server::AgentConfig;
 pub const USAGE: &str = "\
 Usage:
   krixis-sandbox-agent [--listen ADDR] [--workspace DIR] [--state-dir DIR]
+                       [--gitleaks PATH] [--gitleaks-config PATH]
   krixis-sandbox-agent probe-tcp ADDR [--timeout-ms N]
   krixis-sandbox-agent --help | --version
 
@@ -30,14 +36,17 @@ Options:
   --listen ADDR      Address to listen on [default: 127.0.0.1:8080]
   --workspace DIR    Workspace directory [default: /workspace]
   --state-dir DIR    State directory, outside the workspace [default: /var/lib/krixis-sandbox]
+  --gitleaks PATH    Secret scanner, owned by root [default: /usr/local/bin/gitleaks]
+  --gitleaks-config PATH
+                     Its configuration, owned by root [default: /etc/krixis/gitleaks.toml]
   --timeout-ms N     Timeout of probe-tcp, in milliseconds [default: 3000]
 ";
 
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
-    /// Serve the agent.
-    Serve(AgentConfig),
+    /// Serve the agent. Boxed: the settings are much larger than the other variants.
+    Serve(Box<AgentConfig>),
     /// Try to open a TCP connection.
     ProbeTcp {
         /// The address to connect to.
@@ -82,7 +91,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         args.next();
         return parse_probe(args);
     }
-    let mut config = AgentConfig::default();
+    let mut config = Box::<AgentConfig>::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Invocation::Help),
@@ -90,6 +99,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--listen" => config.listen = parse_value(&arg, args.next())?,
             "--workspace" => config.workspace = PathBuf::from(value(&arg, args.next())?),
             "--state-dir" => config.state_dir = PathBuf::from(value(&arg, args.next())?),
+            "--gitleaks" => {
+                config.secret_scan.program = PathBuf::from(value(&arg, args.next())?);
+            }
+            "--gitleaks-config" => {
+                config.secret_scan.config = PathBuf::from(value(&arg, args.next())?);
+            }
             _ => return Err(CliError::Unexpected(arg)),
         }
     }
@@ -134,7 +149,6 @@ mod tests {
     use similar_asserts::assert_eq;
 
     use super::{CliError, Invocation, parse};
-    use crate::server::AgentConfig;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_owned()).collect()
@@ -144,7 +158,7 @@ mod tests {
     fn no_argument_serves_with_the_defaults() {
         let invocation = parse(args(&[])).expect("should parse");
 
-        assert_eq!(invocation, Invocation::Serve(AgentConfig::default()));
+        assert_eq!(invocation, Invocation::Serve(Box::default()));
     }
 
     #[test]
@@ -156,6 +170,10 @@ mod tests {
             "/w",
             "--state-dir",
             "/s",
+            "--gitleaks",
+            "/opt/gitleaks",
+            "--gitleaks-config",
+            "/opt/gitleaks.toml",
         ]))
         .expect("should parse");
 
@@ -165,6 +183,15 @@ mod tests {
         assert_eq!(config.listen, SocketAddr::from(([0, 0, 0, 0], 8080)));
         assert_eq!(config.workspace, PathBuf::from("/w"));
         assert_eq!(config.state_dir, PathBuf::from("/s"));
+        assert_eq!(config.secret_scan.program, PathBuf::from("/opt/gitleaks"));
+        assert_eq!(
+            config.secret_scan.config,
+            PathBuf::from("/opt/gitleaks.toml")
+        );
+        assert!(
+            config.secret_scan.require_root,
+            "no option should turn off the check of the scanner files"
+        );
     }
 
     #[test]

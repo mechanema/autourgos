@@ -7,7 +7,7 @@ use core::future::Future;
 
 use krixis_sandbox_agent::protocol::{
     self, BaselineResponse, DiffRequest, ErrorBody, ErrorCode, ExecRequest, HealthResponse, JobId,
-    JobStatus, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+    JobStatus, ReadRequest, ReadResponse, SecretScanResponse, WriteRequest, WriteResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -206,6 +206,28 @@ impl<T: Transport> SandboxClient<T> {
         }
     }
 
+    /// Runs the secret scan of the `SecretScan` hard gate on the lines that `patch` adds. The
+    /// request carries the patch and nothing else: the agent fixes the scanner and its
+    /// configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ClientError`] when the agent cannot be reached, cannot read the patch, or the
+    /// scanner gives no verdict ([`ErrorCode::SecretScanFailed`]).
+    pub async fn secret_scan(&self, patch: Vec<u8>) -> Result<SecretScanResponse, ClientError> {
+        let request = HttpRequest {
+            method: Method::Post,
+            path: protocol::SECRET_SCAN.to_owned(),
+            body: Some(patch),
+            content_type: protocol::PATCH_CONTENT_TYPE,
+        };
+        let response = self.transport.send(request).await?;
+        if !is_success(response.status) {
+            return Err(error_of(response));
+        }
+        serde_json::from_slice(&response.body).map_err(ClientError::Decode)
+    }
+
     async fn call<B: Serialize, R: DeserializeOwned>(
         &self,
         method: Method,
@@ -229,7 +251,12 @@ impl<T: Transport> SandboxClient<T> {
             .map(serde_json::to_vec)
             .transpose()
             .map_err(ClientError::Encode)?;
-        let request = HttpRequest { method, path, body };
+        let request = HttpRequest {
+            method,
+            path,
+            body,
+            content_type: protocol::JSON_CONTENT_TYPE,
+        };
         Ok(self.transport.send(request).await?)
     }
 }

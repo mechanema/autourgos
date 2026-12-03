@@ -40,12 +40,12 @@
 //! wake at a time, so a started attempt with no stored result at the start of a wake was left by a
 //! wake that did not finish. It is never run again blindly:
 //!
-//! | Command                                   | On resume                                               |
-//! | ----------------------------------------- | ------------------------------------------------------- |
-//! | `CallSandbox`, a command (tool or gate)   | The job is looked up by its job id, `cmd-<command id>`. |
-//! | `CallSandbox`, a file read or write, diff | Run again: idempotent, and the workspace is unchanged.  |
-//! | `WriteArtifact`                           | Run again: R2 keys are written once, same content.      |
-//! | `CallModel`, `CallDecider`, `WriteGitHub` | Fed back as `CommandFailed`, with no cost.              |
+//! | Command                                                  | On resume                                               |
+//! | -------------------------------------------------------- | ------------------------------------------------------- |
+//! | `CallSandbox`, a command (tool or gate)                  | The job is looked up by its job id, `cmd-<command id>`. |
+//! | `CallSandbox`, a file read or write, diff, secret scan   | Run again: idempotent, and the workspace is unchanged.  |
+//! | `WriteArtifact`                                          | Run again: R2 keys are written once, same content.      |
+//! | `CallModel`, `CallDecider`, `WriteGitHub`                | Fed back as `CommandFailed`, with no cost.              |
 //!
 //! `CommandFailed` lets the retry rule of the state machine decide: a new attempt after a delay, or
 //! `Escalated` when the retries run out. The state machine charges the estimate of a call that
@@ -62,6 +62,13 @@
 //! #11 and the command allowlist of issue #12. A denied call never reaches the sandbox. A call that
 //! the allowlist marks for review goes to the tool watchdog first. The final diff gate of issue #10
 //! checks the patch of each `Coding` iteration: [`final_diff::final_diff`].
+//!
+//! # The secret scan
+//!
+//! The `SecretScan` hard gate of issue #9 runs no argv of the settings. The loop sends the patch of
+//! the iteration, as stored in R2, to the sandbox agent, which runs gitleaks with an argv and a
+//! configuration fixed in its image, on the lines that the patch adds. The scan and the final diff
+//! gate read the same bytes, which the pull request will carry.
 //!
 //! # What is not built yet
 //!
