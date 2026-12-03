@@ -27,11 +27,13 @@ krixis-decider = { path = "../krixis-decider" }
 thiserror = "2.0.21"
 
 [dev-dependencies]
-# Property tests of the aggregation order, the fail-closed rules, the path normalization and the
-# pattern matching.
+# Property tests of the aggregation order, the fail-closed rules, the path normalization, the
+# pattern matching, the patch parser and the final diff gate.
 # No default features: the tests need neither the fork nor the timeout support.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # Reads the gate names of krixis-core as they serialize, and the stored decision record as JSON.
 serde_json = "1.0.154"
 # Assertions that print a readable diff.
 similar-asserts = "2.0.0"
+# Temporary repositories, in which git writes the patches of the final diff gate tests.
+tempfile = "3.27.0"
