@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+# The configuration of the secret scanner of the SecretScan hard gate (issue #9).
+#
+# The image of the sandbox installs it as /etc/krixis/gitleaks.toml, owned by root and read-only,
+# and the agent passes it to gitleaks with --config: nothing that the sandbox user can write
+# changes it, extends it or silences it (crates/krixis-sandbox-agent/src/scan.rs).
+#
+# It takes the default rules of gitleaks as they are, built into the pinned binary, v8.30.1, and
+# adds no rule and no allowlist. It never names another file: no `path` and no `url` under
+# `[extend]`. A test of the agent checks both.
+
+title = "krixis secret scan"
+
+[extend]
+useDefault = true

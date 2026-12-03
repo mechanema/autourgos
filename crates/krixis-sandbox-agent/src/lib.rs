@@ -5,12 +5,15 @@
 //!
 //! The `workers-rs` `Container` has no `exec`: the agent runs commands and file operations for
 //! the run's Durable Object, which reaches it through `get_tcp_port`. It exposes exec (argv,
-//! working directory, timeout, output limits), read, write and diff. See [`protocol`].
+//! working directory, timeout, output limits), read, write, diff and the secret scan. See
+//! [`protocol`].
 //!
 //! - [`workspace`] resolves every path to its real path, symbolic links included, and refuses the
 //!   paths that lead outside the workspace.
 //! - [`jobs`] runs each command as a job that the caller starts, then polls.
 //! - [`diff`] computes the binary-safe patch of the workspace from a baseline.
+//! - [`scan`] runs the secret scanner of the `SecretScan` hard gate on the lines that a patch adds,
+//!   which [`added`] reads. Its argv and its configuration are fixed in the agent and the image.
 //!
 //! The sandbox holds no credential, and the agent adds none: a job gets an empty environment,
 //! except the variables of [`jobs::INHERITED_ENV`].
@@ -23,11 +26,15 @@
 pub mod protocol;
 
 #[cfg(feature = "server")]
+pub mod added;
+#[cfg(feature = "server")]
 pub mod cli;
 #[cfg(feature = "server")]
 pub mod diff;
 #[cfg(feature = "server")]
 pub mod jobs;
+#[cfg(feature = "server")]
+pub mod scan;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]

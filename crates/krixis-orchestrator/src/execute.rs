@@ -26,7 +26,7 @@ use krixis_decider::{Context as Material, Decider};
 use krixis_policy::{plan, pr_review, tool_watchdog, triage};
 use krixis_sandbox_agent::protocol::{
     Content, DiffRequest, ExecRequest, JobEnd, JobId, JobState, JobStatus, Output, ReadRequest,
-    ReadResponse, WriteRequest,
+    ReadResponse, SecretScanResponse, WriteRequest,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -114,6 +114,9 @@ where
                 SandboxRequest::Tool { call } => {
                     self.run_tool(dispatch, call, started, snapshot).await
                 }
+                SandboxRequest::HardGate(HardGate::SecretScan) => {
+                    self.scan_secrets(dispatch, snapshot).await
+                }
                 SandboxRequest::HardGate(gate) => {
                     self.run_gate(dispatch, *gate, started, snapshot).await
                 }
@@ -182,14 +185,14 @@ where
         Ok(None)
     }
 
-    /// The job of a sandbox command, if the attempt runs one: a hard gate, or a `run_command` tool
-    /// call.
+    /// The job of a sandbox command, if the attempt runs one: a hard gate other than the secret
+    /// scan, or a `run_command` tool call. The secret scan is one call, which a resume makes again.
     pub(crate) fn job_of(&self, dispatch: &Dispatch, snapshot: &Snapshot) -> Option<JobId> {
         let Command::CallSandbox { id, request } = &dispatch.command else {
             return None;
         };
         let runs_a_job = match request {
-            SandboxRequest::HardGate(_) => true,
+            SandboxRequest::HardGate(gate) => *gate != HardGate::SecretScan,
             SandboxRequest::Tool { call } => snapshot
                 .run
                 .as_ref()
@@ -612,7 +615,7 @@ where
     ) -> Outcome {
         let Some(argv) = self.settings.hard_gates.of(gate) else {
             let message =
-                format!("no command is configured for the {gate:?} hard gate (issues #9 and #24)");
+                format!("no command is configured for the {gate:?} hard gate (issue #24)");
             return self.failed(dispatch, snapshot, None, message);
         };
         let Some(job) = started.job.clone() else {
@@ -630,6 +633,59 @@ where
                 let message = format!("the {gate:?} hard gate did not start: {error}");
                 self.failed(dispatch, snapshot, None, message)
             }
+        }
+    }
+
+    /// The secret scan of the patch of the iteration (issue #9).
+    ///
+    /// It scans the patch stored in R2, the bytes that the final diff gate read and that the pull
+    /// request will carry, never the workspace as the format, lint and test commands left it. The
+    /// sandbox agent runs the scanner with its own argv and configuration. The gate fails on a
+    /// finding or on a file that the scanner cannot read. A scan that gives no verdict fails the
+    /// command: the retries of the state machine apply, then the run escalates. It never passes.
+    async fn scan_secrets(&self, dispatch: &Dispatch, snapshot: &Snapshot) -> Outcome {
+        let Some(run) = &snapshot.run else {
+            return self.failed(dispatch, snapshot, None, "the run has no state".to_owned());
+        };
+        let key = layout::working_patch(run.run_id(), run.iterations());
+        let patch = match self.ports.artifacts.get(&key).await {
+            Ok(Some(patch)) => patch,
+            Ok(None) => {
+                let message = format!("the patch {key} is not stored");
+                return self.failed(dispatch, snapshot, None, message);
+            }
+            Err(error) => {
+                let message = format!("cannot read the patch {key}: {error}");
+                return self.failed(dispatch, snapshot, None, message);
+            }
+        };
+        let scan = match self.ports.sandbox.secret_scan(&patch).await {
+            Ok(scan) => scan,
+            Err(error) => {
+                let message = format!("the SecretScan hard gate gave no verdict: {error}");
+                return self.failed(dispatch, snapshot, None, message);
+            }
+        };
+        let outcome = if scan.passed() {
+            HardGateOutcome::Pass
+        } else {
+            HardGateOutcome::Fail
+        };
+        let mut context = snapshot.context.clone();
+        if let (HardGateOutcome::Fail, Some(context)) = (outcome, &mut context) {
+            self.add_finding(context, Agent::Coder, &secret_scan_text(&scan));
+        }
+        Outcome::Done {
+            event: Event::SandboxReplied {
+                command: dispatch.attempt.command,
+                cost: Some(self.settings.sandbox.cost(scan.elapsed_ms)),
+                reply: SandboxReply::HardGate(outcome),
+            },
+            staged: Staged {
+                conversation: None,
+                context,
+            },
+            error: None,
         }
     }
 
@@ -945,6 +1001,28 @@ fn plan_text(snapshot: &Snapshot) -> Result<String, String> {
         }
         _ => Err("the Architect submitted no plan".to_owned()),
     }
+}
+
+/// What the Coder reads of a failed secret scan: the rule, the file and the line of each finding,
+/// and each file that the scanner cannot read. The agent never returns a value.
+fn secret_scan_text(scan: &SecretScanResponse) -> String {
+    let findings = scan.findings.iter().map(|finding| {
+        let place = match (&finding.file, finding.line) {
+            (Some(file), Some(line)) => format!("{file}, line {line}"),
+            _ => "a line that the scanner could not map to an added line".to_owned(),
+        };
+        format!("- rule {}: {place}", finding.rule)
+    });
+    let refused = scan
+        .refused
+        .iter()
+        .map(|file| format!("- {}: {}", file.file, file.reason));
+    let items: Vec<String> = findings.chain(refused).collect();
+    format!(
+        "The SecretScan hard gate failed. Remove each secret below from the change, and read it at \
+         run time instead, from the environment or a secret store. The values are not shown.\n{}",
+        items.join("\n")
+    )
 }
 
 /// The answers of a decision record as JSON.

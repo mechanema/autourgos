@@ -3,8 +3,8 @@
 
 //! The HTTP protocol between `krixis-sandbox-client` and `krixis-sandbox-agent`.
 //!
-//! Requests and responses are JSON, except the patch that [`DIFF`] returns as raw bytes. Every
-//! error is an [`ErrorBody`].
+//! Requests and responses are JSON, except the patch, as raw bytes, that [`DIFF`] returns and
+//! [`SECRET_SCAN`] takes. Every error is an [`ErrorBody`].
 //!
 //! A command runs as a job, so that each step of the run's Durable Object fits in one alarm:
 //!
@@ -40,8 +40,16 @@ pub const BASELINE: &str = "/v1/diff/baseline";
 /// `POST` a [`DiffRequest`]: the binary-safe patch from the baseline to the workspace, as raw
 /// bytes.
 pub const DIFF: &str = "/v1/diff";
-/// The content type of the patch that [`DIFF`] returns.
+/// `POST` a patch, as raw bytes: the secret scan of the `SecretScan` hard gate, on the lines
+/// that the patch adds. Answers a [`SecretScanResponse`].
+///
+/// The request carries the patch and nothing else: the agent fixes the scanner, its arguments and
+/// its configuration, so that no caller and no file of the workspace can change them.
+pub const SECRET_SCAN: &str = "/v1/secret-scan";
+/// The content type of the patch that [`DIFF`] returns and [`SECRET_SCAN`] takes.
 pub const PATCH_CONTENT_TYPE: &str = "text/x-diff";
+/// The content type of every other body.
+pub const JSON_CONTENT_TYPE: &str = "application/json";
 /// The query parameter of [`job_path`] that sets how long the request waits for the job to end.
 pub const WAIT_MS: &str = "wait_ms";
 
@@ -318,6 +326,54 @@ pub struct DiffRequest {
     pub max_bytes: Option<u64>,
 }
 
+/// The answer of [`SECRET_SCAN`]: what the secret scanner reports on the lines that the patch
+/// adds.
+///
+/// It never holds a secret: a finding names the rule, the file and the line, never the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretScanResponse {
+    /// The boot id of the agent that ran the scan.
+    pub boot_id: String,
+    /// How long the scan ran, in milliseconds.
+    pub elapsed_ms: u64,
+    /// How many lines the patch adds to text files: the lines that the scanner read.
+    pub added_lines: u64,
+    /// What the scanner found, in the order of the files and the lines.
+    pub findings: Vec<SecretFinding>,
+    /// The files that the patch creates or changes and that the scanner cannot read.
+    pub refused: Vec<RefusedFile>,
+}
+
+impl SecretScanResponse {
+    /// Whether the gate passes: no finding and no refused file.
+    pub fn passed(&self) -> bool {
+        self.findings.is_empty() && self.refused.is_empty()
+    }
+}
+
+/// One secret that the scanner found in an added line. The value is never kept.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SecretFinding {
+    /// The file, as the patch names it: Git quotes a path that holds unusual characters. `None`
+    /// when the scanner reports a line that no added line maps to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The line in the new file, from 1, under the same condition as `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    /// The id of the rule that matched, such as `github-pat`.
+    pub rule: String,
+}
+
+/// A file that the patch creates or changes, and that the secret scan cannot read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedFile {
+    /// The file, as the patch names it.
+    pub file: String,
+    /// Why the scan cannot read it.
+    pub reason: String,
+}
+
 /// The body of every error answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
@@ -357,6 +413,10 @@ pub enum ErrorCode {
     TooManyJobs,
     /// Git failed to compute the baseline or the patch. HTTP 500.
     DiffFailed,
+    /// The secret scanner gave no verdict: it is missing, its files are not protected, or it
+    /// crashed, timed out, exited with an unexpected code or wrote a report that does not parse.
+    /// HTTP 500.
+    SecretScanFailed,
     /// A file system error. HTTP 500.
     Io,
 }
@@ -372,7 +432,7 @@ impl ErrorCode {
             Self::PayloadTooLarge | Self::PatchTooLarge => 413,
             Self::SpawnFailed => 422,
             Self::TooManyJobs => 429,
-            Self::DiffFailed | Self::Io => 500,
+            Self::DiffFailed | Self::SecretScanFailed | Self::Io => 500,
         }
     }
 }
@@ -384,7 +444,7 @@ mod tests {
 
     use super::{
         Content, ErrorCode, ExecRequest, JOB_ID_MAX_LEN, JobEnd, JobId, JobState, JobStatus,
-        Output, job_path,
+        Output, RefusedFile, SecretFinding, SecretScanResponse, job_path,
     };
 
     #[test]
@@ -484,10 +544,46 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_scan_passes_with_no_finding_and_no_refused_file() {
+        let mut response: SecretScanResponse = serde_json::from_value(json!({
+            "boot_id": "b",
+            "elapsed_ms": 3,
+            "added_lines": 2,
+            "findings": [],
+            "refused": [],
+        }))
+        .expect("should deserialize a secret scan");
+        assert!(response.passed(), "should pass: {response:?}");
+
+        response.findings.push(SecretFinding {
+            file: Some("a.rs".to_owned()),
+            line: Some(2),
+            rule: "github-pat".to_owned(),
+        });
+        let value = serde_json::to_value(&response).expect("should serialize");
+
+        assert!(!response.passed(), "a finding should fail the scan");
+        assert_eq!(
+            value["findings"],
+            json!([{"file": "a.rs", "line": 2, "rule": "github-pat"}])
+        );
+        let refused = SecretScanResponse {
+            findings: Vec::new(),
+            refused: vec![RefusedFile {
+                file: "a.bin".to_owned(),
+                reason: "binary".to_owned(),
+            }],
+            ..response
+        };
+        assert!(!refused.passed(), "a refused file should fail the scan");
+    }
+
+    #[test]
     fn error_codes_map_to_http_statuses() {
         assert_eq!(ErrorCode::InvalidPath.status(), 400);
         assert_eq!(ErrorCode::OutsideWorkspace.status(), 403);
         assert_eq!(ErrorCode::JobNotFound.status(), 404);
         assert_eq!(ErrorCode::TooManyJobs.status(), 429);
+        assert_eq!(ErrorCode::SecretScanFailed.status(), 500);
     }
 }

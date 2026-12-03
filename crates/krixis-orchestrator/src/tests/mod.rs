@@ -11,4 +11,5 @@ mod gateway;
 mod github;
 mod harness;
 mod run;
+mod secret_scan;
 mod tools;
