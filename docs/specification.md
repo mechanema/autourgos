@@ -614,18 +614,53 @@ Proposed in [#10]. This gate is the authoritative scope check before any pull re
 tool call misses symlinks, and does not see what git will commit. For example, `src/api/../../infra/x` normalizes to
 `infra/x`.
 
-`krixis-policy` reads the equivalent of `git diff --name-status` with renames, and the file modes, of the final diff.
-It rejects:
+`krixis-policy` reads the patch itself: the output of `git diff --binary --full-index --no-renames` against the
+baseline tree, which the sandbox agent writes ([#6]) and the control plane turns into blobs, a tree and a commit
+([Git Flow](#git-flow)). The patch is untrusted output of the sandbox: the gate takes no list of files or modes from
+anywhere else. With `--no-renames`, a rename is a deletion and a creation, so both of its paths are checked. The gate
+rejects:
 
-- paths outside `allowed_paths` or inside `forbidden_paths`, on both sides of a rename;
-- symlinks (mode `120000`);
-- new executables (mode `100755`);
-- submodule changes (mode `160000`);
-- changes under `.git/`.
+- paths outside `allowed_paths` or inside `forbidden_paths`, on both sides of a rename or a copy;
+- symlinks (mode `120000`) on either side: creating, changing or deleting one, and a file that becomes one;
+- new executables (mode `100755`): a new file, a change of mode, a rename or a copy. A file that was executable at the
+  same path may stay so;
+- submodule changes (mode `160000`) on either side;
+- changes under `.git/`: a `.git` segment at any depth, in any case. A nested repository with a commit becomes a gitlink,
+  which the submodule rule rejects.
 
 Path normalization rejects absolute paths, empty segments and `..` escapes of the repository root, and drops `.`
 segments ([Forbidden Paths](#forbidden-paths)). Forbidden wins over allowed. An empty `allowed_paths` denies everything.
-The path check at each tool call stays, as early feedback to the Coder. Property-based tests cover path normalization.
+`allowed_paths` matches with exact case. An override lifts one built-in forbidden entry for one path and nothing else:
+the path still needs `allowed_paths`, and the other rules still apply. The path check at each tool call stays, as early
+feedback to the Coder. Property-based tests cover path normalization.
+
+**Reading the patch.** The parser accepts only what Git writes, as [git-diff(1)] describes it in "Generating patch
+text with -p", checked against [Git `diff.c`] and [Git `quote.c`] of Git v2.47.3, the Git of the sandbox image:
+
+- Each file starts with `diff --git a/<path> b/<path>`. Its extended headers follow in the order Git writes them:
+  `old mode` and `new mode`, or `new file mode`, or `deleted file mode`; then `similarity index` with `rename from` and
+  `rename to`, or `copy from` and `copy to`; then `index <old>..<new>`, with the mode when it does not change. The
+  section ends there, or goes on with `---` and `+++` and text hunks, or with a `GIT binary patch` of two blocks.
+- The parser reads each hunk by the counts of its `@@ -a,b +c,d @@` header, and each binary block to its empty line.
+  File content that looks like a header stays content.
+- Git quotes a path that holds unusual characters C-style, with octal escapes (`core.quotePath` in [git-config(1)]). The
+  parser decodes each path, writes it again the way Git does, and compares the bytes. A prefix other than `a/` and
+  `b/`, such as `diff.noprefix` writes, fails.
+- Without a rename or a copy, both paths of `diff --git` are equal, so a line of two bare paths splits in its middle,
+  even when they hold spaces.
+
+The gate fails closed, with every reason. It fails on: a line that the parser does not recognize, or a header out of
+its place; `dissimilarity index` and `Binary files ... differ`, which other options write; a path that is not quoted
+the way Git quotes it, is not UTF-8, holds a NUL or is not normalized; two paths of `diff --git` that differ with no
+rename or copy header; an unknown mode, modes that contradict each other, an `index` line without full object names; a
+hunk whose lines do not add up to its counts; a change of content with no hunk and no binary patch, as a cut patch
+ends; a path in two sections, except the deletion and the creation by which Git
+shows a change of type; a rename or a copy with no mode, whose type the gate cannot see; an empty patch; an invalid
+pattern in `allowed_paths` or `forbidden_paths`.
+
+Two points stay open. The control plane must build the commit from the files that the gate read, with their paths,
+modes and blob ids, or check the tree again once it applies the patch, so that the gate and the commit never disagree
+([#7]). Whether to also deny the names that HFS+ and NTFS map to `.git` stays open with [#11].
 
 ### Forbidden Paths
 
@@ -1374,7 +1409,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
 | [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
-| [#10] | The rules are proposed in full. The issue waits for approval and implementation.                                                                                                                                                                                                                                                      | [Final Diff Gate](#final-diff-gate)                               |
+| [#10] | The rules are implemented in `krixis-policy`, and wait for approval. [#7] must build the commit from the files that the gate read, or check the tree again.                                                                                                                                                                           | [Final Diff Gate](#final-diff-gate)                               |
 | [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                | [Forbidden Paths](#forbidden-paths)                               |
 | [#12] | The first set of rules is proposed in the table. Which programs to add: deleting or moving a file needs a tool that the forbidden paths check, and `make` takes variables from its arguments, `SHELL` among them.                                                                                                                     | [Command Allowlist](#command-allowlist)                           |
 | [#14] | The fork is not a managed repository, yet commits go there: how the check and the token selection cover it. The value of the daily cap, and where alerts go.                                                                                                                                                                          | [Managed Repositories](#managed-repositories-and-daily-write-cap) |
@@ -1484,6 +1519,9 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [find(1)]: https://manpages.debian.org/trixie/findutils/find.1.en.html
 [rg(1)]: https://manpages.debian.org/trixie/ripgrep/rg.1.en.html
 [git-diff(1)]: https://manpages.debian.org/trixie/git-man/git-diff.1.en.html
+[git-config(1)]: https://manpages.debian.org/trixie/git-man/git-config.1.en.html
+[Git `diff.c`]: https://github.com/git/git/blob/v2.47.3/diff.c
+[Git `quote.c`]: https://github.com/git/git/blob/v2.47.3/quote.c
 [sed(1)]: https://manpages.debian.org/trixie/sed/sed.1.en.html
 [Cargo: cargo build]: https://doc.rust-lang.org/cargo/commands/cargo-build.html#manifest-options
 [Cargo: cargo doc]: https://doc.rust-lang.org/cargo/commands/cargo-doc.html
