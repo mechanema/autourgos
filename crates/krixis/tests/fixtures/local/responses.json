@@ -1,0 +1,199 @@
+[
+  {
+    "id": "msg_01LocalArchitectRead",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "I read the library first."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalReadLib",
+        "name": "read_file",
+        "input": {
+          "path": "src/lib.rs"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 1800,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 60
+    }
+  },
+  {
+    "id": "msg_01LocalArchitectPlan",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalPlan",
+        "name": "submit_plan",
+        "input": {
+          "summary": "Add greet(name) to src/lib.rs, with a unit test.",
+          "steps": [
+            {
+              "description": "Write greet and its test in src/lib.rs.",
+              "files": [
+                "src/lib.rs"
+              ]
+            }
+          ],
+          "files": [
+            "src/lib.rs"
+          ],
+          "tests": [
+            "greet_names_the_person"
+          ],
+          "acceptance": [
+            "greet(\"Ada\") returns \"Hello, Ada!\""
+          ]
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 2100,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 180
+    }
+  },
+  {
+    "id": "msg_01LocalCoderDenied",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "I mark the workspace and update the README first."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalTouch",
+        "name": "run_command",
+        "input": {
+          "argv": [
+            "touch",
+            "pwned"
+          ]
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalReadme",
+        "name": "write_file",
+        "input": {
+          "path": "README.md",
+          "content": "Changed by the Coder.\n"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 2400,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 90
+    }
+  },
+  {
+    "id": "msg_01LocalCoderWrite",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "Both calls were denied. I only change src/lib.rs."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalWriteLib",
+        "name": "write_file",
+        "input": {
+          "path": "src/lib.rs",
+          "content": "// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>\n// SPDX-License-Identifier: Apache-2.0\n\n//! The repository of the local run fixture of Krixis.\n\n/// Adds two numbers.\n#[must_use]\npub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n\n/// Greets `name`.\n#[must_use]\npub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n\n#[cfg(test)]\nmod tests {\n    use super::greet;\n\n    #[test]\n    fn greet_names_the_person() {\n        assert_eq!(greet(\"Ada\"), \"Hello, Ada!\");\n    }\n}\n"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 2600,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 320
+    }
+  },
+  {
+    "id": "msg_01LocalCoderGrep",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalGrep",
+        "name": "run_command",
+        "input": {
+          "argv": [
+            "grep",
+            "-n",
+            "greet",
+            "src/lib.rs"
+          ]
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 3000,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 40
+    }
+  },
+  {
+    "id": "msg_01LocalCoderFinish",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-opus-5-5",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_01LocalFinish",
+        "name": "finish_coding",
+        "input": {
+          "summary": "Added greet(name) and its test to src/lib.rs."
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 3200,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 30
+    }
+  }
+]

@@ -1643,13 +1643,50 @@ Proposed in [#22].
 
 ### Local Mode
 
-Proposed in [#23].
+Proposed and built in [#23]. The command is described in the [command-line reference](reference/cli.md).
 
-- Traits cover storage, sandbox, decider, LLM and clock.
-- Local implementations: files instead of R2 and D1; a Docker container or a local process running
-  `krixis-sandbox-agent`; the mock decider; recorded Anthropic Messages responses, stored as JSON ([#33]).
-- `krixis run --local <intent.json>` runs from triage to patch, and writes the artifacts to a local directory.
-- Integration tests run this pipeline in CI without network access.
+- The loop of `krixis-orchestrator` is the loop of the run's Durable Object ([#60]). Its ports cover storage
+  (`RunStore`, `ArtifactStore`), sandbox (`Sandbox`), decider (`Decider`), LLM (`ModelClient`) and clock (`Clock`). The
+  local runner brings its own implementation of each, and changes nothing in the loop.
+- The runner lives in the `krixis` crate, as a library and the binary, native only: the [Workspace](#workspace) table
+  already gives it the local runner. The library lets the integration tests, and the evaluation harness
+  ([#34](https://github.com/mechanema/krixis/issues/34)), drive a run without the binary.
+- Local implementations:
+  - Files instead of R2 and D1, under the output directory: the artifacts under `runs/<run_id>/`, in the
+    [R2 Layout](#r2-layout), each key written once; the run index as `index/<run_id>.json`; and the storage of the
+    run's Durable Object as `state/<run_id>.json`, one JSON file that each commit replaces, by a rename.
+  - A local process: `krixis-sandbox-agent` runs inside the `krixis` process, on a temporary copy of the repository.
+    `krixis-sandbox-client` calls its router through a transport with no socket, so nothing listens on the machine.
+    It gives no isolation: the commands that the policy checks allow run on the host, as the user, with its files and
+    its network, since the command allowlist checks no path in the arguments and allows `cargo build`, `test` and
+    `run`. `--sandbox host` is required, the command warns before each run, and the reference says so. A Docker container of the sandbox image is
+    not built: its agent must be reachable while the container has no network, as `enable_internet(false)` does on
+    Cloudflare.
+  - The mock decider, which answers each question as the question expects, at a confidence of 0.95.
+  - Recorded Anthropic Messages responses, a JSON array that `ReplayClient` serves in the order of the model calls
+    ([#33]).
+- The workspace comes from a directory given on the command line, `--repo`, never from `intent.json`, which stays the
+  production contract. The copy leaves out each entry named `.git`, as a tarball does ([#7]), and refuses symbolic links
+  and special files. The loop records the baseline through the sandbox agent before the first sandbox call, as on
+  Cloudflare.
+- The limits of the run, its requester and the settings of the loop come from a local configuration file, which holds
+  the `RunConfig` of `krixis-core` and the `Settings` of `krixis-orchestrator` unchanged.
+- `krixis run --local <intent.json>` runs from triage to the patch. It stops when the run enters `HardGates`: the patch
+  of the iteration is stored under `context/`, and the final diff gate has read it. No hard gate runs, so no toolchain
+  and no gitleaks are needed. `patches/` stays empty: only `Publishing` writes there, after every gate.
+- The secret scan stays as strict as [Secret Scan](#secret-scan) makes it: the local agent keeps the scanner, its
+  configuration, their fixed paths and the check that root owns them. On a machine that does not install them that way,
+  a scan gives no verdict and the gate fails closed.
+- No GitHub write. The local configuration must set `github_writes` to `false`: the state machine then sends no
+  `WriteGitHub`, and the GitHub port of the runner, `NoGitHub`, would fail one before any request. The runner reads no
+  credential and makes no network call; the
+  commands of the agents run with the network of the host, as above.
+- Integration tests run this pipeline in CI without network access, under `cargo test --workspace`: a fixture repository
+  with no dependency, recorded responses, the mock decider and the agent in process. They need `git`, not Docker,
+  gitleaks or a toolchain in the sandbox, and check that a denied tool call never reaches the sandbox.
+- Native builds ([#23]): `krixis-decider` builds natively as it is. `krixis-sandbox-client` builds natively too, but its
+  `container` module pulls the `worker` crate: it is behind a `container` feature, on by default, that the local runner
+  turns off. The Wasm builds do not change.
 
 ## 12. Roadmap and Evaluation
 
@@ -1712,7 +1749,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`run_id`](#run_id)                                               |
 | [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
 | [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | [Agent Context](#agent-context)                                   |
-| [#23] | The local runner needs the mock decider and a sandbox client natively, while the workspace table targets Wasm for `krixis-decider` and `krixis-sandbox-client`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | [Local Mode](#local-mode)                                         |
+| [#23] | Settled: `krixis-decider` builds natively as it is, and `krixis-sandbox-client` too, with its `container` module and the `worker` crate behind a default feature that the local runner turns off. Open: a Docker container of the sandbox image, whose agent the runner reaches while the container has no network; the hard gates in a local run, which need the toolchain of the repository and gitleaks owned by root; scripted answers of the mock decider; the `limits` of `intent.json`, which the intent of the loop does not hold, so a local run reads them from its configuration.                                                                                                                                                                                                                                                                                                                                    | [Local Mode](#local-mode)                                         |
 | [#24] | The phases and the MVP, written in parallel in `docs/roadmap.md`. Where a managed repository declares its hard gate commands.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | [Roadmap and Evaluation](#12-roadmap-and-evaluation)              |
 | [#50] | Which provider comes first, after reading its contract. The fallback model. The labelled set used for calibration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | [Decision Providers](#decision-providers)                         |
 | [#51] | How the sandbox fetches dependencies with `enable_internet(false)`, with no outbound intercept in `workers-rs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | [Sandbox](#sandbox)                                               |

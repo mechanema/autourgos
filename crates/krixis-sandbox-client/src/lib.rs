@@ -22,9 +22,16 @@
 //!    ([`ClientError::is_job_not_found`]) or a new boot id means the container restarted: the
 //!    command failed, and the workspace is gone.
 //!
-//! Target: Wasm (`wasm32-unknown-unknown`).
+//! # Features
+//!
+//! - `container`, on by default: the `container` module, the Container of the run's Durable
+//!   Object, over the `worker` crate. The local runner (issue #23) turns it off: it brings its own
+//!   [`Transport`], and builds natively without `worker`.
+//!
+//! Target: Wasm (`wasm32-unknown-unknown`), and native without the `container` feature.
 
 pub mod client;
+#[cfg(feature = "container")]
 pub mod container;
 pub mod transport;
 
