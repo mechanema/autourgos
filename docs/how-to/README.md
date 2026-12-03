@@ -6,6 +6,8 @@ already know the basics from the [tutorial](../tutorials/getting-started.md).
 ## Available Guides
 
 - [Check your changes before a pull request](check-your-changes.md)
+- [Set up the GitHub App and the fork](set-up-github-app-and-fork.md): the deployment checklist of the factory's GitHub
+  App, its private key, its forks and the rulesets that require a human approval
 
 ## What's a How-to Guide?
 

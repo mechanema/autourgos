@@ -17,8 +17,12 @@
 //! `<run_id>`. The second hands its body, one event delivery, to that object, as the queue consumer
 //! will. Every other request gets a 404.
 //!
+//! [`github`] is the GitHub port of the run: the client of the factory's GitHub App, with its JWT
+//! signed by Web Crypto (issue #15). Issue #14 wires it into the loop.
+//!
 //! Target: Wasm (`wasm32-unknown-unknown`).
 
+pub mod github;
 mod ports;
 mod run;
 mod storage;

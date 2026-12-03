@@ -720,6 +720,7 @@ version = "0.3.0"
 name = "krixis-orchestrator"
 version = "0.3.0"
 dependencies = [
+ "base64",
  "krixis-agent",
  "krixis-core",
  "krixis-decider",
@@ -732,6 +733,7 @@ dependencies = [
  "similar-asserts",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -797,6 +799,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "wasm-bindgen",
+ "web-sys",
  "worker",
 ]
 

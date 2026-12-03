@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The ports of the run loop in the Worker: the sandbox Container, R2, the clock, AI Gateway over
-//! `Fetch`, and the decider.
+//! `Fetch`, and the decider. [`FetchHttp`] also carries the calls of the GitHub client:
+//! see [`crate::github`].
 //!
 //! Each one is thin: the loop of `krixis-orchestrator` does the work, and these only move bytes.
 
@@ -17,6 +18,7 @@ use krixis_decider::{Context, DecideError, Decider, ModelAnswers, Rubric, Transp
 use krixis_orchestrator::gateway::{
     GatewayClient, GatewayError, GatewayToken, Http, HttpError, HttpReply,
 };
+use krixis_orchestrator::github::{GitHubHttp, Method as GitHubMethod};
 use krixis_orchestrator::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxError, Stored};
 use krixis_sandbox_client::container::{self, ContainerTransport};
 use krixis_sandbox_client::protocol::{
@@ -213,20 +215,28 @@ impl ArtifactStore for R2Artifacts {
     }
 }
 
-/// One HTTP `POST` with the `Fetch` API of the Worker.
+/// One HTTP request with the `Fetch` API of the Worker: the model calls through AI Gateway, and the
+/// calls of the GitHub client.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FetchHttp;
 
 impl FetchHttp {
-    async fn send(url: &str, headers: &[(&str, &str)], body: Vec<u8>) -> worker::Result<HttpReply> {
+    async fn fetch(
+        method: Method,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> worker::Result<HttpReply> {
         let request_headers = Headers::new();
         for (name, value) in headers {
             request_headers.set(name, value)?;
         }
         let mut init = RequestInit::new();
-        init.with_method(Method::Post);
+        init.with_method(method);
         init.with_headers(request_headers);
-        init.with_body(Some(Uint8Array::from(body.as_slice()).into()));
+        if let Some(body) = body {
+            init.with_body(Some(Uint8Array::from(body.as_slice()).into()));
+        }
         let request = Request::new_with_init(url, &init)?;
         let mut response = Fetch::Request(request).send().await?;
         Ok(HttpReply {
@@ -244,7 +254,29 @@ impl Http for FetchHttp {
         body: Vec<u8>,
     ) -> Result<HttpReply, HttpError> {
         // The error of a fetch names no header: the gateway token stays out of it.
-        Self::send(url, headers, body)
+        Self::fetch(Method::Post, url, headers, Some(body))
+            .await
+            .map_err(|error| HttpError(error.to_string()))
+    }
+}
+
+impl GitHubHttp for FetchHttp {
+    async fn send(
+        &self,
+        method: GitHubMethod,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<HttpReply, HttpError> {
+        let method = match method {
+            GitHubMethod::Get => Method::Get,
+            GitHubMethod::Post => Method::Post,
+            GitHubMethod::Patch => Method::Patch,
+            GitHubMethod::Delete => Method::Delete,
+        };
+        // The error of a fetch names no header: the JWT and the installation token stay out of
+        // it.
+        Self::fetch(method, url, headers, body)
             .await
             .map_err(|error| HttpError(error.to_string()))
     }
