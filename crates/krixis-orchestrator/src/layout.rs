@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The keys of the run artifacts: section 8 of the specification, "R2 Layout".
+//!
+//! ```text
+//! runs/<run_id>/
+//!   intent.json
+//!   plans/<attempt>.json
+//!   decisions/<seq>-<gate>.json
+//!   questions/<seq>.json          the question of a `clarify` outcome, <seq> of its decision
+//!   patches/<iteration>.patch
+//!   context/<id>                  working data: the patch of each iteration (#22 adds tool outputs)
+//! ```
+//!
+//! Each key is written once and never overwritten. A run id holds only `[a-z0-9-]`, so every key
+//! is safe in R2.
+
+use krixis_core::gate::Gate;
+use krixis_core::id::RunId;
+
+/// `runs/<run_id>/intent.json`.
+#[must_use]
+pub fn intent(run: &RunId) -> String {
+    format!("runs/{run}/intent.json")
+}
+
+/// `runs/<run_id>/plans/<attempt>.json`.
+#[must_use]
+pub fn plan(run: &RunId, attempt: u32) -> String {
+    format!("runs/{run}/plans/{attempt}.json")
+}
+
+/// `runs/<run_id>/decisions/<seq>-<gate>.json`.
+#[must_use]
+pub fn decision(run: &RunId, seq: u64, gate: Gate) -> String {
+    format!("runs/{run}/decisions/{seq}-{}.json", gate_name(gate))
+}
+
+/// `runs/<run_id>/questions/<seq>.json`: the question of a `clarify` outcome, named by the `seq`
+/// of the triage decision record that asked it.
+#[must_use]
+pub fn question(run: &RunId, seq: u64) -> String {
+    format!("runs/{run}/questions/{seq}.json")
+}
+
+/// `runs/<run_id>/patches/<iteration>.patch`: the final patch, stored in `Publishing`.
+#[must_use]
+pub fn patch(run: &RunId, iteration: u32) -> String {
+    format!("runs/{run}/patches/{iteration}.patch")
+}
+
+/// `runs/<run_id>/context/patch-<iteration>.patch`: the patch of a `Coding` iteration, kept for the
+/// Critic, the pull request review gate and `Publishing`.
+#[must_use]
+pub fn working_patch(run: &RunId, iteration: u32) -> String {
+    format!("runs/{run}/context/patch-{iteration}.patch")
+}
+
+/// The name of `gate` in a key, as it serializes.
+const fn gate_name(gate: Gate) -> &'static str {
+    match gate {
+        Gate::Triage => "triage",
+        Gate::Plan => "plan",
+        Gate::ToolWatchdog => "tool_watchdog",
+        Gate::PrReview => "pr_review",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krixis_core::gate::Gate;
+    use krixis_core::id::RunId;
+    use similar_asserts::assert_eq;
+
+    use super::{decision, gate_name, intent, patch, working_patch};
+
+    #[test]
+    fn keys_follow_the_layout_of_section_8() {
+        let run = RunId::new("krixis-abc").expect("the run id should be valid");
+
+        assert_eq!(intent(&run), "runs/krixis-abc/intent.json");
+        assert_eq!(
+            decision(&run, 3, Gate::ToolWatchdog),
+            "runs/krixis-abc/decisions/3-tool_watchdog.json"
+        );
+        assert_eq!(patch(&run, 2), "runs/krixis-abc/patches/2.patch");
+        assert_eq!(
+            working_patch(&run, 2),
+            "runs/krixis-abc/context/patch-2.patch"
+        );
+    }
+
+    #[test]
+    fn gate_names_are_their_serialized_names() {
+        for gate in [Gate::Triage, Gate::Plan, Gate::ToolWatchdog, Gate::PrReview] {
+            let json = serde_json::to_string(&gate).expect("a gate should serialize");
+            assert_eq!(json, format!("\"{}\"", gate_name(gate)));
+        }
+    }
+}

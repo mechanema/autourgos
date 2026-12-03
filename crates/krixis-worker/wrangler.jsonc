@@ -3,7 +3,8 @@
 //
 // Local development only: run `npx wrangler@4.170.0 dev` in this directory, with a running
 // Docker-compatible engine. Checked against the configuration schema of wrangler 4.170.0, the
-// version that website/package.json pins. Do not deploy from it.
+// version that website/package.json pins, except `r2_buckets` and `secrets`: they were checked
+// against the schema of wrangler 4.163.0, the newest one at hand. Do not deploy from it.
 {
   "name": "krixis-worker",
   // worker-build writes the JavaScript shim and the Wasm module to ./build.
@@ -17,10 +18,28 @@
   // No routes and no custom domain either.
   "workers_dev": false,
   "preview_urls": false,
-  // Turns on POST /dev/runs/<run_id>/sandbox/smoke. See src/lib.rs.
+  // KRIXIS_DEV_ROUTES turns on POST /dev/runs/<run_id>/sandbox/smoke and POST /dev/runs/<run_id>/events: see
+  // src/lib.rs. KRIXIS_KILL_SWITCH: "off" lets runs call; any other value, or none, holds every model, Decision
+  // Model and GitHub call (issue #16 decides where the switch lives).
+  //
+  // Not set here, see src/run.rs: AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_ID (variables), KRIXIS_RUN_SETTINGS (the
+  // settings of the loop, as JSON text), and AI_GATEWAY_TOKEN, a secret: `wrangler secret put AI_GATEWAY_TOKEN`, or
+  // `.dev.vars` locally. The Anthropic key never appears here: AI Gateway stores it (BYOK).
   "vars": {
-    "KRIXIS_DEV_ROUTES": "enabled"
+    "KRIXIS_DEV_ROUTES": "enabled",
+    "KRIXIS_KILL_SWITCH": "off"
   },
+  // The names of the secrets that the Worker reads, never their values: `wrangler dev` warns when one is missing.
+  "secrets": {
+    "required": ["AI_GATEWAY_TOKEN"]
+  },
+  // The run artifacts, under runs/<run_id>/. `wrangler dev` simulates the bucket locally.
+  "r2_buckets": [
+    {
+      "binding": "ARTIFACTS",
+      "bucket_name": "krixis-artifacts"
+    }
+  ],
   // The default scheduling policy: workers-rs v0.9.0 cannot pass an image to start(), which the
   // durable_object policy needs. The image builds from the root of the repository.
   "containers": [
@@ -39,6 +58,9 @@
       }
     ]
   },
+  // The declarative form of the SQLite storage of the class: Cloudflare documents `exports` as the replacement of the
+  // `migrations` array (a `new_sqlite_classes` migration), and rejects a configuration that holds both for a Durable
+  // Object class. The run loop needs the SQLite storage: src/storage.rs.
   "exports": {
     "RunObject": {
       "type": "durable-object",

@@ -160,6 +160,11 @@ Decided by [ADR-0001].
   row.
 - Long work never runs inside a handler. The Durable Object starts it, records it as in flight, and resumes when its
   result arrives as an event.
+- Only the alarm runs commands, one wake at a time. Before it runs an attempt of a command, the Durable Object stores a
+  started marker for it. An attempt that started and has no stored result was cut by an eviction, and never runs again
+  blindly: a sandbox job is looked up by its job id; a file operation or an artifact write runs again, since both are
+  idempotent; a model, Decision Model or GitHub call is fed back as `CommandFailed`, and the command retries decide
+  ([#60]).
 - The Durable Object is not a public endpoint. Events reach it from the queue consumer, after the ingress checks.
 
 ### Agents and LLM Access
@@ -185,6 +190,8 @@ Decided by [ADR-0002]. The crate, the provider and the credentials are decided i
   keeps no prompt and no diff ([#17]).
 - The Durable Object reads the usage of each model call from the `usage` field of its response, and stops the run when
   the budget is spent.
+- The conversation of each agent lives in the SQLite storage of the run's Durable Object. It is stored in the same
+  transaction as the state that its step produces ([#60]). Moving large tool outputs to R2 stays with [#22].
 
 ### Sandbox
 
@@ -240,20 +247,22 @@ provider adapters and their calibration.
 
 ### Workspace
 
-The workspace follows [#3], with the ingress split out of `krixis-worker` as [ADR-0003] requires, and the agent loop in a
-crate of its own ([#33]).
+The workspace follows [#3], with the ingress split out of `krixis-worker` as [ADR-0003] requires, the agent loop in a
+crate of its own ([#33]), and the loop of the run's Durable Object in `krixis-orchestrator` ([#60]): it depends on no
+`worker` crate, so the local runner ([#23]) reuses it with its own storage, sandbox and model client.
 
-| Crate                   | Role                                                                               | Target          |
-| ----------------------- | ---------------------------------------------------------------------------------- | --------------- |
-| `krixis-core`           | Artifact contracts, identifiers, pure run state machine                            | Wasm and native |
-| `krixis-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                | Wasm and native |
-| `krixis-decider`        | Decision Model trait, mock and adapters                                            | Wasm            |
-| `krixis-agent`          | Model side of the agent loop: requests, replies, tool results, no I/O ([#33])      | Wasm and native |
-| `krixis-sandbox-client` | Client of the sandbox agent, from the run Durable Object                           | Wasm            |
-| `krixis-sandbox-agent`  | HTTP server inside the Container                                                   | Native          |
-| `krixis-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003]) | Wasm            |
-| `krixis-worker`         | Queue consumer and run Durable Object                                              | Wasm            |
-| `krixis`                | Command-line tool and local runner ([#23])                                         | Native          |
+| Crate                   | Role                                                                                | Target          |
+| ----------------------- | ----------------------------------------------------------------------------------- | --------------- |
+| `krixis-core`           | Artifact contracts, identifiers, pure run state machine                             | Wasm and native |
+| `krixis-policy`         | Deterministic rules: paths, commands, budgets, loops, gate verdicts                 | Wasm and native |
+| `krixis-decider`        | Decision Model trait, mock and adapters                                             | Wasm            |
+| `krixis-agent`          | Model side of the agent loop: requests, replies, tool results, no I/O ([#33])       | Wasm and native |
+| `krixis-orchestrator`   | Run loop of the run's Durable Object: load, apply, store, run, behind ports ([#60]) | Wasm and native |
+| `krixis-sandbox-client` | Client of the sandbox agent, from the run Durable Object                            | Wasm            |
+| `krixis-sandbox-agent`  | HTTP server inside the Container                                                    | Native          |
+| `krixis-ingress`        | Ingress Worker: signature, kill switch, sender authorization, enqueue ([ADR-0003])  | Wasm            |
+| `krixis-worker`         | Queue consumer and run Durable Object                                               | Wasm            |
+| `krixis`                | Command-line tool and local runner ([#23])                                          | Native          |
 
 Which Worker hosts the cron jobs is open. See [Open Questions](#13-open-questions).
 
@@ -1184,10 +1193,17 @@ runs/<run_id>/
   intent.json
   plans/<attempt>.json
   decisions/<seq>-<gate>.json
+  questions/<seq>.json          the question of a clarify outcome, while GitHub writes are off (#60)
   patches/<iteration>.patch
-  context/<id>                  large tool outputs (#22)
+  context/<id>                  large tool outputs (#22), the patch of each iteration (#60)
   logs/<seq>-<gate>.log         full hard gate logs (#22)
 ```
+
+- A question is named by the `seq` of the triage decision record that asked it.
+- Each attempt of a decision gate reserves its `seq` before it calls the Decision Model. An attempt that an eviction cut
+  leaves its record under its own `seq`, and the retry takes the next one, so no key is written twice ([#60]).
+- The patch of each `Coding` iteration is kept under `context/` for the Critic and the pull request review gate.
+  `Publishing` copies the final one to `patches/` ([#60]).
 
 ### `run_id`
 
@@ -1387,11 +1403,13 @@ From [ADR-0002]:
    that turns usage into cost.
 4. How `krixis-sandbox-agent` runs a long command. Answered by [#49]: the Durable Object starts a job, then polls its
    status, so that each step fits in one alarm.
-5. Where the conversation lives between steps: Durable Object storage, R2, or both ([#22]).
+5. Where the conversation lives between steps. Decided in [#60]: in the SQLite storage of the Durable Object, with the
+   state. Moving large tool outputs to R2 stays with [#22].
 6. Which existing harness, if any, would justify reopening the decision.
 7. How the sandbox fetches dependencies while `enable_internet(false)` is on ([#51]).
 8. Which crate holds the agent loop. Decided in [#33]: `krixis-agent`, which builds for Wasm and native, so the local
-   mode reuses it ([#23]).
+   mode reuses it ([#23]). The loop of the run's Durable Object, which drives `krixis-agent` and the run state machine,
+   is in `krixis-orchestrator` ([#60]).
 
 From [ADR-0003]:
 
@@ -1480,6 +1498,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 [#49]: https://github.com/mechanema/krixis/pull/49
 [#50]: https://github.com/mechanema/krixis/issues/50
 [#51]: https://github.com/mechanema/krixis/issues/51
+[#60]: https://github.com/mechanema/krixis/issues/60
 [Durable Objects: alarms]: https://developers.cloudflare.com/durable-objects/api/alarms/
 [Durable Objects: `setAlarm`]: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#setalarm
 [octokit `issues.unlabeled` schema]: https://github.com/octokit/webhooks/blob/v7.6.1/payload-schemas/api.github.com/issues/unlabeled.schema.json

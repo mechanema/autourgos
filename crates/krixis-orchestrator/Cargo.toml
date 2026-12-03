@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "krixis-orchestrator"
+description = "Run orchestrator of Krixis: the loop that drives the run state machine and the agent loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Every dependency builds for wasm32-unknown-unknown and native, and none is the `worker` crate: the run's Durable
+# Object (krixis-worker) and the local runner (#23) share the loop, and each brings its storage, sandbox, artifact
+# store, clock and HTTP transport.
+[dependencies]
+# The conversations of the agents, the model client trait, the price table and the AI Gateway request.
+krixis-agent = { path = "../krixis-agent" }
+# The run state machine, its events and commands, the identifiers and the decision record.
+krixis-core = { path = "../krixis-core" }
+# The decider trait, the rubrics, the context and the answers of a Decision Model.
+krixis-decider = { path = "../krixis-decider" }
+# The path checks and the command allowlist of each tool call, and the gate decision rules.
+krixis-policy = { path = "../krixis-policy" }
+# The wire protocol of the sandbox agent only: the server feature pulls tokio and axum, which do not build for Wasm.
+# Not krixis-sandbox-client: it depends on the `worker` crate, which the local runner must not pull.
+krixis-sandbox-agent = { path = "../krixis-sandbox-agent", default-features = false }
+# Serializes the stored rows (run state, conversations, commands) and the artifacts.
+serde = { version = "1.0.229", features = ["derive"] }
+# The JSON of the stored rows, of the artifacts and of the AI Gateway requests and replies.
+serde_json = "1.0.154"
+# SHA-256 of each patch, for the sterile loop check. The version that krixis-decider pins.
+sha2 = { version = "0.11.3", default-features = false }
+# Derives the error types.
+thiserror = "2.0.21"
+# Events of the loop: dropped events, failed commands, policy denials.
+tracing = "0.1.44"
+
+[dev-dependencies]
+# Runs the futures of the loop in tests, without an async runtime: every fake answers at once.
+pollster = "1.0.3"
+# Assertions that print a readable diff.
+similar-asserts = "2.0.0"

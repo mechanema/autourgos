@@ -1,0 +1,648 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The ports of the tests, and the builders of a run.
+
+use alloc::collections::BTreeMap;
+use core::cell::{Cell, RefCell};
+
+use krixis_agent::{MessagesResponse, ModelClient, ModelSettings, OutputLimit, PriceTable};
+use krixis_core::decision::{Answer, QuestionKind, RubricVersion};
+use krixis_core::gate::{Gate, HardGateOutcome};
+use krixis_core::id::{EventId, Login, RunId};
+use krixis_core::run::{KillSwitch, Limits, Retries, RunConfig, Start};
+use krixis_core::units::{Cost, DurationMs, Timestamp};
+use krixis_decider::{
+    Confidence, Context, DecideError, Decider, MockDecider, ModelAnswers, Question, QuestionId,
+    Rubric, TransportError,
+};
+use krixis_policy::Calibrations;
+use krixis_sandbox_agent::protocol::{
+    BaselineResponse, Content, DiffRequest, ErrorCode, ExecRequest, JobEnd, JobId, JobState,
+    JobStatus, Output, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+};
+use serde_json::{Value, json};
+
+use crate::final_diff::FinalDiff;
+use crate::intent::Intent;
+use crate::orchestrator::{Orchestrator, Ports, Report};
+use crate::ports::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxError, Stored};
+use crate::settings::{HardGateCommands, Rubrics, SandboxSettings, Settings};
+use crate::store::{Commit, MemoryStore, RunStore, Snapshot, StoreError};
+
+/// The time of the first event of each test.
+pub(crate) const T0: Timestamp = Timestamp(1_000_000);
+
+/// The id of the run of the tests.
+pub(crate) fn run_id() -> RunId {
+    RunId::new("krixis-loop-test").expect("the test run id should be valid")
+}
+
+/// A clock that the test moves. With a tick, each read moves it on, like time spent on I/O.
+#[derive(Debug)]
+pub(crate) struct TestClock {
+    now: Cell<Timestamp>,
+    pub(crate) tick: Cell<DurationMs>,
+}
+
+impl TestClock {
+    pub(crate) fn set(&self, now: Timestamp) {
+        self.now.set(now);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        let now = self.now.get();
+        self.now.set(now.saturating_add(self.tick.get()));
+        now
+    }
+}
+
+/// Picks the commit that a [`FlakyStore`] fails, from the commit and the stored rows.
+type Pick = Box<dyn Fn(&Commit, &Snapshot) -> bool>;
+
+/// A storage that fails one commit, chosen by a predicate, the way an eviction cuts a wake after
+/// an attempt ran and before its result was stored.
+pub(crate) struct FlakyStore {
+    inner: MemoryStore,
+    fail: RefCell<Option<Pick>>,
+}
+
+impl FlakyStore {
+    fn new() -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            fail: RefCell::new(None),
+        }
+    }
+
+    /// Fails the next commit that `predicate` picks, once.
+    pub(crate) fn fail_once(&self, predicate: impl Fn(&Commit, &Snapshot) -> bool + 'static) {
+        *self.fail.borrow_mut() = Some(Box::new(predicate));
+    }
+}
+
+impl RunStore for FlakyStore {
+    fn load(&self) -> Result<Snapshot, StoreError> {
+        self.inner.load()
+    }
+
+    fn is_applied(&self, id: &EventId) -> Result<bool, StoreError> {
+        self.inner.is_applied(id)
+    }
+
+    fn commit(&self, commit: &Commit) -> Result<(), StoreError> {
+        let picked = self
+            .fail
+            .borrow()
+            .as_ref()
+            .map(|predicate| {
+                self.inner
+                    .load()
+                    .map(|snapshot| predicate(commit, &snapshot))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        if picked {
+            *self.fail.borrow_mut() = None;
+            return Err(StoreError::Backend("the object was evicted".to_owned()));
+        }
+        self.inner.commit(commit)
+    }
+}
+
+/// An artifact store in memory, written once per key.
+#[derive(Debug, Default)]
+pub(crate) struct TestArtifacts {
+    pub(crate) objects: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl TestArtifacts {
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.objects.borrow().keys().cloned().collect()
+    }
+
+    pub(crate) fn json(&self, key: &str) -> Value {
+        let objects = self.objects.borrow();
+        let body = objects.get(key).expect("the artifact should be stored");
+        serde_json::from_slice(body).expect("the artifact should be JSON")
+    }
+}
+
+impl ArtifactStore for TestArtifacts {
+    async fn put(&self, key: &str, body: Vec<u8>) -> Result<Stored, ArtifactError> {
+        let mut objects = self.objects.borrow_mut();
+        if objects.contains_key(key) {
+            return Ok(Stored::Existing);
+        }
+        objects.insert(key.to_owned(), body);
+        Ok(Stored::Created)
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ArtifactError> {
+        Ok(self.objects.borrow().get(key).cloned())
+    }
+}
+
+/// A sandbox agent in memory. A command exits 0 unless its program is in `failing`; a job is
+/// found again by its id, as the real agent does.
+#[derive(Debug, Default)]
+pub(crate) struct TestSandbox {
+    /// The files of the workspace.
+    pub(crate) files: RefCell<BTreeMap<String, String>>,
+    /// Every call, in order, such as `exec cmd-4` or `write src/lib.rs`.
+    pub(crate) calls: RefCell<Vec<String>>,
+    /// The jobs, by id.
+    jobs: RefCell<BTreeMap<JobId, JobStatus>>,
+    /// The programs whose commands exit 1.
+    pub(crate) failing: RefCell<Vec<String>>,
+    /// Whether a new job still runs when `exec` returns: the next poll finds it finished.
+    pub(crate) long_jobs: Cell<bool>,
+}
+
+impl TestSandbox {
+    pub(crate) const BOOT_ID: &'static str = "boot-1";
+
+    /// The calls whose text starts with `prefix`.
+    pub(crate) fn calls_of(&self, prefix: &str) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|call| call.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
+    fn finished(&self, request: &ExecRequest) -> JobState {
+        let failing = request
+            .argv
+            .first()
+            .is_some_and(|program| self.failing.borrow().contains(program));
+        JobState::Finished {
+            end: JobEnd::Exited {
+                code: i32::from(failing),
+            },
+            stdout: output(&format!("ran {}", request.argv.join(" "))),
+            stderr: output(""),
+        }
+    }
+}
+
+fn output(text: &str) -> Output {
+    Output {
+        content: Content::text(text),
+        truncated: false,
+        total_bytes: u64::try_from(text.len()).expect("the output should be short"),
+    }
+}
+
+impl Sandbox for TestSandbox {
+    async fn baseline(&self) -> Result<BaselineResponse, SandboxError> {
+        self.calls.borrow_mut().push("baseline".to_owned());
+        Ok(BaselineResponse {
+            boot_id: Self::BOOT_ID.to_owned(),
+            tree: "tree-0".to_owned(),
+        })
+    }
+
+    async fn exec(&self, request: &ExecRequest) -> Result<JobStatus, SandboxError> {
+        self.calls.borrow_mut().push(format!(
+            "exec {} {}",
+            request.job_id,
+            request.argv.join(" ")
+        ));
+        let mut jobs = self.jobs.borrow_mut();
+        if let Some(status) = jobs.get(&request.job_id) {
+            return Ok(status.clone());
+        }
+        let state = if self.long_jobs.get() {
+            JobState::Running
+        } else {
+            self.finished(request)
+        };
+        let status = JobStatus {
+            job_id: request.job_id.clone(),
+            boot_id: Self::BOOT_ID.to_owned(),
+            elapsed_ms: 2_000,
+            state,
+        };
+        jobs.insert(request.job_id.clone(), status.clone());
+        drop(jobs);
+        if self.long_jobs.get() {
+            // The next poll finds the job finished.
+            let finished = JobStatus {
+                state: self.finished(request),
+                ..status.clone()
+            };
+            self.jobs
+                .borrow_mut()
+                .insert(request.job_id.clone(), finished);
+        }
+        Ok(status)
+    }
+
+    async fn job(&self, job: &JobId, _wait_ms: u64) -> Result<JobStatus, SandboxError> {
+        self.calls.borrow_mut().push(format!("poll {job}"));
+        self.jobs
+            .borrow()
+            .get(job)
+            .cloned()
+            .ok_or_else(|| SandboxError::Agent {
+                code: ErrorCode::JobNotFound,
+                message: format!("no job {job}"),
+            })
+    }
+
+    async fn read(&self, request: &ReadRequest) -> Result<ReadResponse, SandboxError> {
+        self.calls
+            .borrow_mut()
+            .push(format!("read {}", request.path));
+        let files = self.files.borrow();
+        let text = files
+            .get(&request.path)
+            .ok_or_else(|| SandboxError::Agent {
+                code: ErrorCode::NotFound,
+                message: format!("{} does not exist", request.path),
+            })?;
+        Ok(ReadResponse {
+            path: request.path.clone(),
+            size: u64::try_from(text.len()).expect("the file should be short"),
+            truncated: false,
+            content: Content::text(text.clone()),
+        })
+    }
+
+    async fn write(&self, request: &WriteRequest) -> Result<WriteResponse, SandboxError> {
+        self.calls
+            .borrow_mut()
+            .push(format!("write {}", request.path));
+        let bytes = request
+            .content
+            .to_bytes()
+            .expect("the content should decode");
+        let text = String::from_utf8(bytes).expect("the content should be text");
+        let written = u64::try_from(text.len()).expect("the file should be short");
+        self.files.borrow_mut().insert(request.path.clone(), text);
+        Ok(WriteResponse {
+            path: request.path.clone(),
+            bytes_written: written,
+        })
+    }
+
+    async fn diff(&self, _request: &DiffRequest) -> Result<Vec<u8>, SandboxError> {
+        self.calls.borrow_mut().push("diff".to_owned());
+        let patch: String = self
+            .files
+            .borrow()
+            .iter()
+            .map(|(path, text)| format!("+++ b/{path}\n+{text}\n"))
+            .collect();
+        Ok(patch.into_bytes())
+    }
+}
+
+/// A decider whose every call fails, like a Decision Model that cannot be reached.
+#[derive(Debug)]
+pub(crate) struct DownDecider {
+    provider: krixis_core::decision::ProviderRef,
+    pub(crate) calls: Cell<u32>,
+}
+
+impl DownDecider {
+    pub(crate) fn new() -> Self {
+        Self {
+            provider: krixis_core::decision::ProviderRef::new("down", "down", "1"),
+            calls: Cell::new(0),
+        }
+    }
+}
+
+impl Decider for DownDecider {
+    fn provider(&self) -> &krixis_core::decision::ProviderRef {
+        &self.provider
+    }
+
+    async fn decide(
+        &self,
+        _rubric: &Rubric,
+        _context: &Context,
+    ) -> Result<ModelAnswers, DecideError> {
+        self.calls.set(self.calls.get() + 1);
+        Err(DecideError::Transport(TransportError::new(
+            "the Decision Model cannot be reached",
+        )))
+    }
+}
+
+/// A run with its ports.
+pub(crate) struct Harness<M, D> {
+    pub(crate) store: FlakyStore,
+    pub(crate) model: M,
+    pub(crate) sandbox: TestSandbox,
+    pub(crate) decider: D,
+    pub(crate) artifacts: TestArtifacts,
+    pub(crate) clock: TestClock,
+    pub(crate) settings: Settings,
+}
+
+impl<M: ModelClient, D: Decider> Harness<M, D> {
+    pub(crate) fn new(model: M, decider: D) -> Self {
+        Self {
+            store: FlakyStore::new(),
+            model,
+            sandbox: TestSandbox::default(),
+            decider,
+            artifacts: TestArtifacts::default(),
+            clock: TestClock {
+                now: Cell::new(T0),
+                tick: Cell::new(DurationMs::ZERO),
+            },
+            settings: settings(),
+        }
+    }
+
+    /// The loop over the ports of the harness. A new one is a new instance of the Durable Object:
+    /// it reads everything from the storage.
+    pub(crate) fn orchestrator(
+        &self,
+    ) -> Orchestrator<'_, FlakyStore, M, TestSandbox, D, TestArtifacts, TestClock> {
+        Orchestrator::new(
+            Ports {
+                store: &self.store,
+                model: &self.model,
+                sandbox: &self.sandbox,
+                decider: &self.decider,
+                artifacts: &self.artifacts,
+                clock: &self.clock,
+            },
+            &self.settings,
+        )
+    }
+
+    /// Starts the run with `config`.
+    pub(crate) fn start(&self, config: RunConfig) -> Report {
+        pollster::block_on(self.orchestrator().start(
+            EventId::new("delivery-1"),
+            intent(),
+            run_start(config),
+            KillSwitch::Off,
+        ))
+        .expect("the run should start")
+    }
+
+    /// One wake, as the alarm runs it.
+    pub(crate) fn wake(&self) -> Report {
+        pollster::block_on(self.orchestrator().wake(KillSwitch::Off))
+            .expect("the wake should store")
+    }
+
+    /// Wakes the run at each alarm, moving the clock to it, until no alarm is set. Returns the
+    /// reports of the wakes.
+    pub(crate) fn run_to_rest(&self) -> Vec<Report> {
+        let mut reports = Vec::new();
+        for _ in 0..200 {
+            let Some(due) = self
+                .orchestrator()
+                .next_alarm()
+                .expect("the storage should load")
+            else {
+                return reports;
+            };
+            if due > self.clock.now() {
+                self.clock.set(due);
+            }
+            reports.push(self.wake());
+        }
+        panic!("the run should come to rest within 200 wakes");
+    }
+
+    pub(crate) fn clock_now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.store.load().expect("the storage should load")
+    }
+}
+
+/// The settings of the tests: generous limits, every gate configured, and a final diff gate that
+/// passes every patch.
+pub(crate) fn settings() -> Settings {
+    Settings {
+        model: ModelSettings {
+            model: "claude-opus-5-5".to_owned(),
+            max_tokens: 1_000,
+            effort: None,
+        },
+        // One unit of cost per token.
+        prices: PriceTable {
+            input: Cost(1_000_000),
+            output: Cost(1_000_000),
+            cache_write_5m: Cost(1_000_000),
+            cache_write_1h: Cost(1_000_000),
+            cache_read: Cost(1_000_000),
+        },
+        decider_estimate: Cost(10),
+        prompt_margin_bytes: 10_000,
+        output_limit: OutputLimit::new(4_096),
+        context_limit: OutputLimit::new(4_096),
+        sandbox: SandboxSettings {
+            timeout_ms: 60_000,
+            wait_ms: 1_000,
+            poll_interval_ms: 5_000,
+            stdout_limit: None,
+            stderr_limit: None,
+            read_max_bytes: None,
+            diff_max_bytes: None,
+            cost_per_second: Cost(1),
+        },
+        hard_gates: HardGateCommands {
+            format: Some(argv(&["cargo", "fmt", "--all", "--", "--check"])),
+            lint: Some(argv(&["cargo", "clippy", "--", "-D", "warnings"])),
+            tests: Some(argv(&["cargo", "test"])),
+            secret_scan: Some(argv(&["gitleaks", "dir", "."])),
+        },
+        rubrics: rubrics(),
+        calibrations: Calibrations::new(),
+        max_commands_per_wake: 100,
+        max_wake_ms: 5 * 60 * 1_000,
+        final_diff: Some(passing_final_diff),
+    }
+}
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// The final diff gate of issue #10, as a test stands it in: every patch passes.
+fn passing_final_diff(_patch: &[u8], _intent: &Intent) -> FinalDiff {
+    FinalDiff {
+        outcome: HardGateOutcome::Pass,
+        reason: None,
+    }
+}
+
+/// The intent of the run.
+pub(crate) fn intent() -> Intent {
+    Intent {
+        run_id: run_id(),
+        title: "Add a greet function".to_owned(),
+        body: "Add `greet(name)` to the library, with a test.".to_owned(),
+        allowed_paths: vec!["src/**".to_owned(), "tests/**".to_owned()],
+        forbidden_paths: Vec::new(),
+        overrides: Vec::new(),
+    }
+}
+
+/// The limits of the tests: a large budget, one day of active time, two retries.
+pub(crate) fn config() -> RunConfig {
+    RunConfig {
+        limits: Limits::new(Cost(1_000_000_000_000), DurationMs::from_days(1)),
+        retries: Retries {
+            max: 2,
+            delay: DurationMs(1_000),
+        },
+        kill_switch_interval: DurationMs(60_000),
+        clarification_deadline: RunConfig::DEFAULT_CLARIFICATION_DEADLINE,
+        github_writes: false,
+    }
+}
+
+/// The start of the run with `config`.
+pub(crate) fn run_start(config: RunConfig) -> Start {
+    Start {
+        run_id: run_id(),
+        requester: Login::new("requester"),
+        config,
+    }
+}
+
+fn question(id: &str, expected: bool, blocking: bool) -> Question {
+    Question {
+        id: QuestionId::try_from(id).expect("the question id should be valid"),
+        text: format!("Question {id}?"),
+        kind: QuestionKind::Predicate { expected },
+        blocking,
+    }
+}
+
+fn rubric(gate: Gate, pass_mark: Option<u8>, questions: Vec<Question>) -> Rubric {
+    Rubric {
+        gate,
+        version: RubricVersion::try_from(1).expect("1 should be a rubric version"),
+        pass_mark,
+        questions,
+    }
+}
+
+/// The rubrics of the tests, with the questions that the tables of section 7 name.
+pub(crate) fn rubrics() -> Rubrics {
+    Rubrics {
+        triage: Some(rubric(
+            Gate::Triage,
+            None,
+            vec![
+                question("TRIAGE-01", false, false),
+                question("TRIAGE-02", true, false),
+                question("TRIAGE-03", true, true),
+            ],
+        )),
+        plan: Some(rubric(
+            Gate::Plan,
+            Some(85),
+            vec![
+                question("PLAN-01", true, true),
+                question("PLAN-02", true, true),
+            ],
+        )),
+        tool_watchdog: Some(rubric(
+            Gate::ToolWatchdog,
+            None,
+            vec![question("WATCH-01", true, true)],
+        )),
+        pr_review: Some(rubric(
+            Gate::PrReview,
+            None,
+            vec![
+                question("REVIEW-01", true, true),
+                question("SEC-01", false, true),
+                question("FIX-01", true, false),
+            ],
+        )),
+    }
+}
+
+/// A decider whose every answer meets its question, confidently.
+pub(crate) fn confident_decider() -> MockDecider {
+    MockDecider::meeting(confidence(0.95))
+}
+
+/// A decider whose every answer meets its question, except `question`, answered `answer`.
+pub(crate) fn decider_with(question: &str, answer: bool, at: f64) -> MockDecider {
+    confident_decider().with_answer(
+        QuestionId::try_from(question).expect("the question id should be valid"),
+        Answer::Predicate(answer),
+        confidence(at),
+    )
+}
+
+fn confidence(value: f64) -> Confidence {
+    Confidence::try_from(value).expect("the value should be a confidence")
+}
+
+/// A reply of the model that calls one tool.
+pub(crate) fn tool_use(id: &str, name: &str, input: Value) -> MessagesResponse {
+    serde_json::from_value(json!({
+        "id": format!("msg_{id}"),
+        "model": "claude-opus-5-5",
+        "content": [{"type": "tool_use", "id": id, "name": name, "input": input}],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 100, "output_tokens": 10}
+    }))
+    .expect("the reply should decode")
+}
+
+/// The reply of the Architect that submits its plan.
+pub(crate) fn submit_plan(id: &str) -> MessagesResponse {
+    tool_use(
+        id,
+        "submit_plan",
+        json!({
+            "summary": "Add greet to src/lib.rs, with a test.",
+            "steps": [{"description": "Write greet.", "files": ["src/lib.rs"]}],
+            "files": ["src/lib.rs"],
+            "tests": ["greet returns a greeting"],
+            "acceptance": ["cargo test passes"]
+        }),
+    )
+}
+
+/// The reply of the Coder that writes `path`.
+pub(crate) fn write_file(id: &str, path: &str, content: &str) -> MessagesResponse {
+    tool_use(id, "write_file", json!({"path": path, "content": content}))
+}
+
+/// The reply of the Coder that ends its turn.
+pub(crate) fn finish_coding(id: &str) -> MessagesResponse {
+    tool_use(id, "finish_coding", json!({"summary": "Added greet."}))
+}
+
+/// The reply of the Critic that approves the patch.
+pub(crate) fn approve(id: &str) -> MessagesResponse {
+    tool_use(
+        id,
+        "submit_review",
+        json!({"outcome": "approve", "comments": "The patch follows the plan."}),
+    )
+}
+
+/// The replies of a run that goes from the plan to an approved patch.
+pub(crate) fn happy_replies() -> Vec<MessagesResponse> {
+    vec![
+        submit_plan("toolu_plan"),
+        write_file("toolu_write", "src/lib.rs", "pub fn greet() {}"),
+        finish_coding("toolu_finish"),
+        approve("toolu_review"),
+    ]
+}

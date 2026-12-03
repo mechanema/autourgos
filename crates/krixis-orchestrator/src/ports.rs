@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
+// SPDX-License-Identifier: Apache-2.0
+
+//! The ports of the loop that are not in another crate: the sandbox, the artifact store and the
+//! clock. The model client is [`krixis_agent::ModelClient`] and the decider is
+//! [`krixis_decider::Decider`].
+//!
+//! No future has a `Send` bound: the futures of `worker::Fetch` are not `Send` in Wasm, and both
+//! hosts, the run's Durable Object and the local runner, await on one thread.
+
+use krixis_core::units::Timestamp;
+use krixis_sandbox_agent::protocol::{
+    BaselineResponse, DiffRequest, ErrorCode, ExecRequest, JobId, JobStatus, ReadRequest,
+    ReadResponse, WriteRequest, WriteResponse,
+};
+
+/// The sandbox agent of the run, `krixis-sandbox-agent`, with its protocol.
+///
+/// The run's Durable Object implements it over `krixis-sandbox-client` and the Container it owns.
+/// A local runner implements it over a local process or a Docker container.
+#[expect(
+    async_fn_in_trait,
+    reason = "no Send bound on purpose: the futures of worker::Fetch are not Send, and both hosts \
+              (the Durable Object and the local runner) await on one thread"
+)]
+pub trait Sandbox {
+    /// Records the workspace as it is now as the baseline of [`diff`](Self::diff).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached or refuses the request.
+    async fn baseline(&self) -> Result<BaselineResponse, SandboxError>;
+
+    /// Starts a job, or returns the job that already has this id, and waits up to
+    /// `request.wait_ms` for it to end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached or refuses the job.
+    async fn exec(&self, request: &ExecRequest) -> Result<JobStatus, SandboxError>;
+
+    /// The status of a job, after waiting up to `wait_ms` for it to end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`]: [`SandboxError::is_job_not_found`] for a job that the agent
+    /// does not know.
+    async fn job(&self, job: &JobId, wait_ms: u64) -> Result<JobStatus, SandboxError>;
+
+    /// Reads a file of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached or refuses the path.
+    async fn read(&self, request: &ReadRequest) -> Result<ReadResponse, SandboxError>;
+
+    /// Writes a file of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached or refuses the path.
+    async fn write(&self, request: &WriteRequest) -> Result<WriteResponse, SandboxError>;
+
+    /// The binary-safe patch from the baseline to the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SandboxError`] when the agent cannot be reached, has no baseline, or the patch
+    /// is larger than the limit.
+    async fn diff(&self, request: &DiffRequest) -> Result<Vec<u8>, SandboxError>;
+}
+
+/// A sandbox call that failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SandboxError {
+    /// The agent could not be reached, or answered outside its protocol. Worth a retry.
+    #[error("cannot reach the sandbox agent: {0}")]
+    Unreachable(String),
+    /// The agent refused the request, or failed it.
+    #[error("the sandbox agent answered {code:?}: {message}")]
+    Agent {
+        /// The error code of the agent.
+        code: ErrorCode,
+        /// The message of the agent.
+        message: String,
+    },
+}
+
+impl SandboxError {
+    /// Whether the agent does not know the job: it was deleted, or the container restarted.
+    #[must_use]
+    pub fn is_job_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Agent {
+                code: ErrorCode::JobNotFound,
+                ..
+            }
+        )
+    }
+
+    /// Whether the agent refused the request for a reason that the model can act on: a path
+    /// that does not exist, leaves the workspace, or a program that cannot start. The model gets
+    /// it as the result of its tool call. Any other error fails the command.
+    #[must_use]
+    pub fn is_tool_error(&self) -> bool {
+        matches!(
+            self,
+            Self::Agent {
+                code: ErrorCode::InvalidPath
+                    | ErrorCode::OutsideWorkspace
+                    | ErrorCode::NotFound
+                    | ErrorCode::SpawnFailed
+                    | ErrorCode::PatchTooLarge
+                    | ErrorCode::PayloadTooLarge,
+                ..
+            }
+        )
+    }
+}
+
+/// The store of the run artifacts: R2 in the run's Durable Object, a directory in the local runner.
+///
+/// Each key is written once and never overwritten (section 8, "R2 Layout"), so that R2 bucket locks
+/// stay usable.
+#[expect(
+    async_fn_in_trait,
+    reason = "no Send bound on purpose: the futures of the R2 binding are not Send, and both hosts \
+              await on one thread"
+)]
+pub trait ArtifactStore {
+    /// Writes `body` under `key`, unless `key` exists: then it writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ArtifactError`] when the store fails.
+    async fn put(&self, key: &str, body: Vec<u8>) -> Result<Stored, ArtifactError>;
+
+    /// The body stored under `key`, or `None` when the key does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ArtifactError`] when the store fails.
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ArtifactError>;
+}
+
+/// What [`ArtifactStore::put`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stored {
+    /// The key did not exist: the body is stored.
+    Created,
+    /// The key exists: nothing was written. A retry of a write that already happened ends here.
+    Existing,
+}
+
+/// An artifact store that failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the artifact store failed: {0}")]
+pub struct ArtifactError(pub String);
+
+/// The time, as the host reads it. `krixis-core` reads no clock: the loop passes the time in with
+/// each event.
+pub trait Clock {
+    /// The current time.
+    fn now(&self) -> Timestamp;
+}

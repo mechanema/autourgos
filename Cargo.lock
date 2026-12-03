@@ -717,6 +717,24 @@ name = "krixis-ingress"
 version = "0.3.0"
 
 [[package]]
+name = "krixis-orchestrator"
+version = "0.3.0"
+dependencies = [
+ "krixis-agent",
+ "krixis-core",
+ "krixis-decider",
+ "krixis-policy",
+ "krixis-sandbox-agent",
+ "pollster",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar-asserts",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "krixis-policy"
 version = "0.3.0"
 dependencies = [
@@ -770,8 +788,14 @@ dependencies = [
 name = "krixis-worker"
 version = "0.3.0"
 dependencies = [
+ "krixis-agent",
+ "krixis-core",
+ "krixis-decider",
+ "krixis-orchestrator",
  "krixis-sandbox-client",
  "serde",
+ "serde_json",
+ "thiserror",
  "wasm-bindgen",
  "worker",
 ]
