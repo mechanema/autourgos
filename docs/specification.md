@@ -608,14 +608,85 @@ Hard gates run first. Decision gates only run on what the hard gates let through
 | Format      | The repository's formatter, in check mode.                                                                              | Sandbox       |
 | Lint        | The repository's linter.                                                                                                | Sandbox       |
 | Tests       | The repository's test suite.                                                                                            | Sandbox       |
-| Secret scan | A secret scanner, gitleaks or equivalent. A Decision Model question on secrets may stay, as a second layer only ([#9]). | Sandbox       |
+| Secret scan | gitleaks, on the added lines. A Decision Model question on secrets may stay, as a second layer only ([#9]).             | Sandbox       |
 | Final diff  | `krixis-policy` checks the paths and file modes of the final diff ([#10]).                                              | Control plane |
 
 - For the MVP, the format, lint and test commands are those of a Rust project, through `cargo` ([#24]).
 - [#24] proposes to make these commands configurable per managed repository. Krixis reads them from the default
-  branch only, never from the branch the agent changed.
-- The first four gates run in the sandbox, next to the code the Coder wrote. The final diff gate runs in the control
+  branch only, never from the branch the agent changed. The secret scan has no command to configure: see below.
+- The first four gates run in the sandbox. The patch is taken first: `Coding` ends with the patch of the iteration,
+  which the final diff gate checks, then the sandbox gates run. The format, lint and test gates run next to the code
+  the Coder wrote. The secret scan reads the stored patch, not the workspace. The final diff gate runs in the control
   plane, on the patch.
+
+#### Secret Scan
+
+Proposed in [#9].
+
+**Scanner.** gitleaks v8.30.1, the latest release on 2026-12-03, under the MIT license ([gitleaks v8.30.1]). It is a
+deterministic scanner with 222 rules by default, and the version that the repository's own pre-commit hook pins. The
+image of the sandbox downloads `gitleaks_8.30.1_linux_x64.tar.gz` at build time and checks it against the SHA-256 that
+`gitleaks_8.30.1_checksums.txt` of the release gives, which the asset digest of GitHub confirms:
+`551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`. A changed archive fails the build. The scanner needs
+no network at run time.
+
+**What it reads.** The run's Durable Object sends the patch of the iteration, as stored in R2, to the sandbox agent:
+the bytes that the final diff gate read, and that the pull request will carry. The agent reads the lines that the patch
+adds, by the counts of each hunk, with their line numbers, and gives them to `gitleaks stdin`. The context and removed
+lines are not scanned, so a secret that the repository already holds does not fail every run. The agent reads no file
+of the workspace: what the format, lint and test commands changed since the patch was taken is not what the scan reads,
+and is not in the pull request either. A binary file that the patch creates or changes fails the gate with a reason:
+its patch is compressed, and no scanner reads it. A deleted binary file adds nothing.
+
+**What protects its configuration.** Nothing that the `sandbox` user can write changes, extends or silences the rules:
+
+- The argv is fixed in the agent, not taken from the request or from the settings. `HardGateCommands` has no secret
+  scan: an argv from the settings or from a managed repository ([#24]) could name another configuration, an ignore
+  file, a baseline or another program.
+- `--config /etc/krixis/gitleaks.toml`, a file of the image owned by root and read-only. It takes the default rules of
+  the binary, adds no allowlist and names no other file. The flag wins over the `GITLEAKS_CONFIG` and
+  `GITLEAKS_CONFIG_TOML` variables, and over a `.gitleaks.toml` ([gitleaks `cmd/root.go`]).
+- The environment of the scanner is empty. Its working directory and `--gitleaks-ignore-path`, where gitleaks reads a
+  `.gitleaksignore`, are `/etc/krixis`, owned by root, which holds none. No `--baseline-path` and no `--enable-rule`.
+- gitleaks skips the finding of a line that holds `gitleaks:allow`. `--ignore-gitleaks-allow` turns that off
+  ([gitleaks `detect/detect.go`]).
+- Before each scan the agent checks that the scanner, its configuration and their directories belong to root, are not
+  symbolic links, and are writable by no one else. The workspace, `$HOME`, `/tmp` and `/var/lib/krixis-sandbox` play no
+  part.
+- gitleaks skips its whole input, with no finding, when the first chunk looks like a program or an archive, such as
+  text that starts with `MZ` or `%PDF` ([gitleaks `sources/file.go`]). The agent writes 100 000 empty lines first: the
+  size of the read buffer of gitleaks, more than the farthest byte that a type matcher of `h2non/filetype` v1.1.3
+  reads.
+
+**What it returns.** `--redact=100` replaces each secret with `REDACTED` in the report. The agent reads only the rule
+and the line of each finding, and drops the standard error of the scanner unread. The verdict names the rule, the file
+and the line, never the value: the Coder, the logs and R2 get no secret.
+
+**Failing closed.** `--exit-code 99` marks a scan that finds secrets: an error exits with 1, an unknown flag with 126.
+The gate passes only on exit 0 with an empty report, once gitleaks read its whole input, and fails on exit 99 with
+findings. Anything else gives no verdict and fails the command: a missing scanner, a file of the scanner that is not
+protected, a timeout, another exit code, a report that does not parse, that disagrees with the exit code or is too
+large. The retries of [Limits](#limits) apply, then the run escalates. The gate never passes by default.
+
+**Open points.**
+
+- Whether the verdict can be forged. Every job runs as the `sandbox` user, and the agent too. The Coder's commands and
+  the lint and test gates run code of the change, build scripts, procedural macros and tests included, which can leave
+  a process behind: `setsid` escapes the kill of the process group ([#49]). That process could kill the agent and serve
+  its port, or tamper with the scanner, its input or its answer. A scan in a fresh container that never ran such code
+  would close it, since the scan reads the stored patch and not the workspace; so would the agent and the jobs under two
+  users, or a second check of the added lines in the control plane.
+- Five default rules need a file path: four with a path and a pattern, such as `kubernetes-secret-yaml`, and
+  `pkcs12-file`, a path alone. With `stdin` there is no path, so they never match. `dir` would apply them, but would
+  also skip the paths of the default allowlist, read a `.gitleaksignore` of the scanned tree, and check the type of each
+  file. The `SEC-01` question of the pull request review gate stays as a second layer.
+- Local mode ([#23]) runs the same agent, so it needs the same gitleaks binary and configuration, owned by root: the
+  image does it, a local process needs both installed that way.
+
+[gitleaks v8.30.1]: https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
+[gitleaks `cmd/root.go`]: https://github.com/gitleaks/gitleaks/blob/v8.30.1/cmd/root.go
+[gitleaks `detect/detect.go`]: https://github.com/gitleaks/gitleaks/blob/v8.30.1/detect/detect.go
+[gitleaks `sources/file.go`]: https://github.com/gitleaks/gitleaks/blob/v8.30.1/sources/file.go
 
 ### Final Diff Gate
 
@@ -691,6 +762,7 @@ remove an entry. Only an explicit override, set by a maintainer and logged, can 
 | `**/.pre-commit-config.yaml`, `**/.pre-commit-config.yml`, `**/prek.toml` | Hook commands. pre-commit reads `.pre-commit-config.yaml` ([pre-commit `constants.py`]). prek also reads `.pre-commit-config.yml` and `prek.toml` ([prek: configuration]), in each project that it discovers under the workspace root ([prek: workspace]). |
 | `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`                     | Review rules. GitHub reads the file in any of these three places ([GitHub: code owners]).                                                                                                                                                                  |
 | `**/Cargo.lock`                                                           | Lockfiles, nested ones included. A lockfile holds the exact version and source of each dependency that Cargo builds ([Cargo: Cargo.lock]).                                                                                                                 |
+| `**/.gitleaks.toml`, `**/.gitleaksignore`                                 | Secret scan rules. The gitleaks of the repository's own hooks and CI reads its rules from `.gitleaks.toml`, and drops the findings that `.gitleaksignore` lists ([gitleaks `cmd/root.go`]). The secret scan of Krixis reads neither.                       |
 
 The list is a starting point. A manifest can name a build script other than `build.rs` ([Cargo manifest: build]), and
 prek also reads its configuration from a `[tool.prek]` table of `pyproject.toml`, or a `[package.metadata.prek]` or
@@ -1426,7 +1498,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | Issue | Open points                                                                                                                                                                                                                                                                                                                           | Section                                                           |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | [#7]  | Whether the tarball reaches the sandbox through R2 or through the sandbox agent. The patch format.                                                                                                                                                                                                                                    | [Git Flow](#git-flow)                                             |
-| [#9]  | Which secret scanner, and how its configuration is protected from the agent.                                                                                                                                                                                                                                                          | [Hard Gates](#hard-gates)                                         |
+| [#9]  | Settled: gitleaks v8.30.1 on the added lines of the stored patch ([Secret Scan](#secret-scan)). Open: a process left behind by code of the change, under the same `sandbox` user, could forge the verdict. A fresh container for the scan, two users, or a second check in the control plane would close it.                          | [Hard Gates](#hard-gates)                                         |
 | [#10] | The rules are implemented in `krixis-policy`, and wait for approval. [#7] must build the commit from the files that the gate read, or check the tree again.                                                                                                                                                                           | [Final Diff Gate](#final-diff-gate)                               |
 | [#11] | How to complete the list: a manifest can name another build script, and add dependencies whose build scripts run, and `pyproject.toml` and `Cargo.toml` can hold a prek configuration. Who may set an override, and where the Durable Object logs it. Whether to also deny the names that HFS+ and NTFS map to `.git`.                | [Forbidden Paths](#forbidden-paths)                               |
 | [#12] | The first set of rules is proposed in the table. Which programs to add: deleting or moving a file needs a tool that the forbidden paths check, and `make` takes variables from its arguments, `SHELL` among them.                                                                                                                     | [Command Allowlist](#command-allowlist)                           |

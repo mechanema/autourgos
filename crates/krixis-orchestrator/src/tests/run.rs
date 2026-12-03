@@ -79,8 +79,13 @@ fn a_run_goes_from_the_intent_to_the_stored_patch() {
     );
     assert_eq!(
         harness.sandbox.calls_of("exec").len(),
-        4,
-        "the four sandbox gates should run once each"
+        3,
+        "the format, lint and test gates should run once each"
+    );
+    assert_eq!(
+        harness.sandbox.calls_of("secret-scan").len(),
+        1,
+        "the secret scan should run once"
     );
     let changes: Vec<&str> = reports
         .iter()

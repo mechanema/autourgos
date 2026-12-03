@@ -4,17 +4,18 @@
 //! The client against the real agent router, in process: both sides of the protocol agree.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt as _;
+use krixis_sandbox_agent::scan::{SNIFF_GUARD_LINES, ScannerConfig};
 use krixis_sandbox_agent::server::{AgentConfig, AppState, router};
 use krixis_sandbox_client::protocol::{
     Content, DiffRequest, ErrorCode, ExecRequest, JobEnd, JobId, JobState, ReadRequest,
-    WriteRequest,
+    SecretFinding, SecretScanResponse, WriteRequest,
 };
 use krixis_sandbox_client::{
     ClientError, HttpRequest, HttpResponse, Method, SandboxClient, Transport, TransportError,
@@ -37,7 +38,7 @@ impl Transport for RouterTransport {
         };
         let mut builder = Request::builder().method(method).uri(&request.path);
         if request.body.is_some() {
-            builder = builder.header("content-type", "application/json");
+            builder = builder.header("content-type", request.content_type);
         }
         let http_request = builder
             .body(request.body.map_or_else(Body::empty, Body::from))
@@ -275,4 +276,91 @@ async fn diff_returns_the_patch_since_the_baseline() {
         "{patch}"
     );
     assert!(patch.contains("-# Old\n+# New\n"), "{patch}");
+}
+
+/// Runs the secret scan, and retries a start that fails with ETXTBSY: another test may still hold
+/// the fake scanner open for writing, between its fork and its exec.
+async fn scan(
+    client: &SandboxClient<RouterTransport>,
+    patch: &[u8],
+) -> Result<SecretScanResponse, ClientError> {
+    for _ in 0..10 {
+        match client.secret_scan(patch.to_vec()).await {
+            Err(ClientError::Agent { body, .. }) if body.message.contains("os error 26") => {
+                tokio::time::sleep(core::time::Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
+    client.secret_scan(patch.to_vec()).await
+}
+
+/// A client of an agent whose secret scanner is `script`, a fake gitleaks in `dir`.
+fn scanning_client(dir: &Path, script: &str) -> SandboxClient<RouterTransport> {
+    let program = dir.join("gitleaks");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("should write the scanner");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+        .expect("should make the scanner executable");
+    let config = dir.join("gitleaks.toml");
+    fs::write(&config, "[extend]\nuseDefault = true\n").expect("should write the configuration");
+    let workspace = dir.join("workspace");
+    fs::create_dir(&workspace).expect("should create the workspace");
+    let app = AppState::new(AgentConfig {
+        workspace,
+        state_dir: dir.join("state"),
+        secret_scan: ScannerConfig {
+            program,
+            config,
+            require_root: false,
+            ..ScannerConfig::default()
+        },
+        ..AgentConfig::default()
+    })
+    .expect("should build the agent");
+    SandboxClient::new(RouterTransport {
+        router: router(app),
+    })
+}
+
+#[tokio::test]
+async fn secret_scan_sends_the_patch_and_reads_the_findings() {
+    // Arrange: the fake scanner reports a secret on the second added line.
+    let dir = tempfile::tempdir().expect("should create a directory");
+    let script = format!(
+        "cat > /dev/null\nprintf '%s' '[{{\"RuleID\":\"fake-rule\",\"StartLine\":{}}}]'\nexit 99",
+        SNIFF_GUARD_LINES + 3
+    );
+    let client = scanning_client(dir.path(), &script);
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\nnew file mode 100644\nindex {}..{}\n--- /dev/null\n\
+         +++ b/a.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n",
+        "0".repeat(40),
+        "1".repeat(40)
+    );
+
+    // Act
+    let scan = scan(&client, patch.as_bytes()).await.expect("should scan");
+
+    // Assert
+    assert_eq!(scan.added_lines, 2);
+    assert_eq!(
+        scan.findings,
+        vec![SecretFinding {
+            file: Some("a.txt".to_owned()),
+            line: Some(2),
+            rule: "fake-rule".to_owned(),
+        }]
+    );
+    assert!(!scan.passed(), "a finding should fail the scan");
+}
+
+#[tokio::test]
+async fn a_scanner_that_gives_no_verdict_is_an_agent_error() {
+    let dir = tempfile::tempdir().expect("should create a directory");
+    let client = scanning_client(dir.path(), "cat > /dev/null\nexit 2");
+
+    let result = scan(&client, &[]).await;
+
+    let err = result.expect_err("should fail closed");
+    assert_eq!(err.code(), Some(ErrorCode::SecretScanFailed), "got {err:?}");
 }

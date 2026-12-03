@@ -19,7 +19,8 @@ use krixis_decider::{
 use krixis_policy::Calibrations;
 use krixis_sandbox_agent::protocol::{
     BaselineResponse, Content, DiffRequest, ErrorCode, ExecRequest, JobEnd, JobId, JobState,
-    JobStatus, Output, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+    JobStatus, Output, ReadRequest, ReadResponse, SecretFinding, SecretScanResponse, WriteRequest,
+    WriteResponse,
 };
 use serde_json::{Value, json};
 
@@ -158,6 +159,12 @@ pub(crate) struct TestSandbox {
     pub(crate) failing: RefCell<Vec<String>>,
     /// Whether a new job still runs when `exec` returns: the next poll finds it finished.
     pub(crate) long_jobs: Cell<bool>,
+    /// The patches that the secret scan read, in order.
+    pub(crate) scanned: RefCell<Vec<Vec<u8>>>,
+    /// What the secret scanner finds in every patch.
+    pub(crate) secrets: RefCell<Vec<SecretFinding>>,
+    /// Whether the secret scanner gives no verdict.
+    pub(crate) scanner_down: Cell<bool>,
 }
 
 impl TestSandbox {
@@ -301,6 +308,24 @@ impl Sandbox for TestSandbox {
             .map(|(path, text)| new_file(path, text))
             .collect();
         Ok(patch.into_bytes())
+    }
+
+    async fn secret_scan(&self, patch: &[u8]) -> Result<SecretScanResponse, SandboxError> {
+        self.calls.borrow_mut().push("secret-scan".to_owned());
+        self.scanned.borrow_mut().push(patch.to_vec());
+        if self.scanner_down.get() {
+            return Err(SandboxError::Agent {
+                code: ErrorCode::SecretScanFailed,
+                message: "the secret scanner exited with code 1".to_owned(),
+            });
+        }
+        Ok(SecretScanResponse {
+            boot_id: Self::BOOT_ID.to_owned(),
+            elapsed_ms: 1_000,
+            added_lines: 1,
+            findings: self.secrets.borrow().clone(),
+            refused: Vec::new(),
+        })
     }
 }
 
@@ -480,7 +505,6 @@ pub(crate) fn settings() -> Settings {
             format: Some(argv(&["cargo", "fmt", "--all", "--", "--check"])),
             lint: Some(argv(&["cargo", "clippy", "--", "-D", "warnings"])),
             tests: Some(argv(&["cargo", "test"])),
-            secret_scan: Some(argv(&["gitleaks", "dir", "."])),
         },
         rubrics: rubrics(),
         calibrations: Calibrations::new(),

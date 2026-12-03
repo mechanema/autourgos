@@ -422,6 +422,54 @@ fn a_question_with_no_record_is_in_the_low_band_and_not_an_error() {
 }
 
 #[test]
+fn scope_02_fails_closed_in_every_rubric() {
+    // Arrange: whether every changed file is in `allowed_paths` is the final diff gate's to
+    // compute (issue #9), so no rubric may ask a Decision Model.
+    let scope = || predicate("SCOPE-02", true, true);
+    let triage_rubric = with(triage_rubric(), scope());
+    let plan_rubric = with(plan_rubric(), scope());
+    let watchdog_rubric = with(watchdog_rubric(), scope());
+    let pr_review_rubric = with(pr_review_rubric(), scope());
+
+    // Act
+    let triaged = triage(
+        &triage_rubric,
+        Thresholds::default(),
+        &all_met(&triage_rubric),
+    );
+    let planned = plan(&plan_rubric, Thresholds::default(), &all_met(&plan_rubric));
+    let watched = tool_watchdog(
+        &watchdog_rubric,
+        Thresholds::default(),
+        &all_met(&watchdog_rubric),
+    );
+    let reviewed = pr_review(
+        &pr_review_rubric,
+        Thresholds::default(),
+        &all_met(&pr_review_rubric),
+        false,
+    );
+
+    // Assert
+    assert_eq!(triaged.outcome(), TriageOutcome::Escalate);
+    assert_eq!(planned.outcome(), PlanOutcome::Escalate);
+    assert_eq!(watched.outcome(), WatchdogOutcome::Deny);
+    assert_eq!(reviewed.outcome(), PrReviewOutcome::Escalate);
+    for (gate, found) in [
+        (Gate::Triage, errors(&triaged)),
+        (Gate::Plan, errors(&planned)),
+        (Gate::ToolWatchdog, errors(&watched)),
+        (Gate::PrReview, errors(&reviewed)),
+    ] {
+        assert_eq!(
+            found,
+            vec![GateError::ScopeQuestion],
+            "the {gate:?} rubric should refuse SCOPE-02"
+        );
+    }
+}
+
+#[test]
 fn sec_01_is_optional() {
     let rubric = without(pr_review_rubric(), "SEC-01");
 

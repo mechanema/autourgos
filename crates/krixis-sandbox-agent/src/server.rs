@@ -11,12 +11,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -28,8 +28,9 @@ use crate::diff::{DiffError, Differ};
 use crate::jobs::{JobError, JobLimits, Jobs};
 use crate::protocol::{
     self, BaselineResponse, DiffRequest, ErrorBody, ErrorCode, ExecRequest, HealthResponse, JobId,
-    JobStatus, ReadRequest, ReadResponse, WriteRequest, WriteResponse,
+    JobStatus, ReadRequest, ReadResponse, SecretScanResponse, WriteRequest, WriteResponse,
 };
+use crate::scan::{ScanError, Scanner, ScannerConfig};
 use crate::workspace::{Workspace, WorkspaceError};
 
 /// The settings of one agent.
@@ -52,8 +53,11 @@ pub struct AgentConfig {
     pub max_body: usize,
     /// The largest patch when the request sets no limit.
     pub default_diff_limit: u64,
-    /// The largest patch limit a request may set.
+    /// The largest patch limit a request may set, and the largest patch that the secret scan
+    /// takes.
     pub max_diff_limit: u64,
+    /// The secret scanner of the `SecretScan` hard gate.
+    pub secret_scan: ScannerConfig,
 }
 
 impl Default for AgentConfig {
@@ -68,6 +72,7 @@ impl Default for AgentConfig {
             max_body: 16 * 1024 * 1024,
             default_diff_limit: 16 * 1024 * 1024,
             max_diff_limit: 64 * 1024 * 1024,
+            secret_scan: ScannerConfig::default(),
         }
     }
 }
@@ -116,6 +121,7 @@ struct Inner {
     workspace: Arc<Workspace>,
     differ: Differ,
     jobs: Jobs,
+    scanner: Scanner,
     config: AgentConfig,
 }
 
@@ -138,12 +144,14 @@ impl AppState {
         let boot_id: Arc<str> = Arc::from(new_boot_id());
         let differ = Differ::new(&config.state_dir, workspace.root());
         let jobs = Jobs::new(config.jobs.clone(), Arc::clone(&boot_id));
+        let scanner = Scanner::new(config.secret_scan.clone());
         Ok(Self {
             inner: Arc::new(Inner {
                 boot_id,
                 workspace: Arc::new(workspace),
                 differ,
                 jobs,
+                scanner,
                 config,
             }),
         })
@@ -167,6 +175,8 @@ fn new_boot_id() -> String {
 /// The routes of the agent.
 pub fn router(state: AppState) -> Router {
     let max_body = state.inner.config.max_body;
+    // The secret scan takes a whole patch, which may be larger than any other request.
+    let max_patch = usize::try_from(state.inner.config.max_diff_limit).unwrap_or(usize::MAX);
     Router::new()
         .route(protocol::HEALTH, get(health))
         .route(protocol::EXEC, post(exec))
@@ -178,6 +188,10 @@ pub fn router(state: AppState) -> Router {
         .route(protocol::WRITE, post(write_file))
         .route(protocol::BASELINE, post(baseline))
         .route(protocol::DIFF, post(diff))
+        .route(
+            protocol::SECRET_SCAN,
+            post(secret_scan).layer(DefaultBodyLimit::max(max_patch)),
+        )
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(state)
@@ -269,6 +283,27 @@ impl From<DiffError> for ApiError {
             DiffError::Git { .. } => ErrorCode::DiffFailed,
         };
         Self::new(code, err.to_string())
+    }
+}
+
+impl From<ScanError> for ApiError {
+    fn from(err: ScanError) -> Self {
+        let code = match err {
+            ScanError::Patch(_) => ErrorCode::InvalidRequest,
+            _ => ErrorCode::SecretScanFailed,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl From<BytesRejection> for ApiError {
+    fn from(rejection: BytesRejection) -> Self {
+        let code = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ErrorCode::PayloadTooLarge
+        } else {
+            ErrorCode::InvalidRequest
+        };
+        Self::new(code, rejection.body_text())
     }
 }
 
@@ -465,6 +500,26 @@ async fn diff(
     }
 }
 
+async fn secret_scan(
+    State(state): State<AppState>,
+    patch: Result<Bytes, BytesRejection>,
+) -> Response {
+    let started = Instant::now();
+    let result = async {
+        let patch = patch?;
+        let scan = state.inner.scanner.scan(&patch).await?;
+        Ok(SecretScanResponse {
+            boot_id: state.boot_id().to_owned(),
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            added_lines: scan.added_lines,
+            findings: scan.findings,
+            refused: scan.refused,
+        })
+    }
+    .await;
+    respond(&state, result)
+}
+
 async fn not_found(State(state): State<AppState>) -> Response {
     error_response(&state, ApiError::new(ErrorCode::NotFound, "no such route"))
 }
@@ -480,6 +535,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{AgentConfig, AppState, router};
+    use crate::scan::ScannerConfig;
 
     struct Fixture {
         _dirs: (TempDir, TempDir),
@@ -489,12 +545,16 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with(AgentConfig::default())
+        }
+
+        fn with(config: AgentConfig) -> Self {
             let workspace = tempfile::tempdir().expect("should create the workspace");
             let state_dir = tempfile::tempdir().expect("should create the state directory");
             let state = AppState::new(AgentConfig {
                 workspace: workspace.path().to_path_buf(),
                 state_dir: state_dir.path().to_path_buf(),
-                ..AgentConfig::default()
+                ..config
             })
             .expect("should build the state");
             Self {
@@ -516,6 +576,20 @@ mod tests {
                 .header("content-type", "application/json")
                 .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
                 .expect("should build the request");
+            self.send(request).await
+        }
+
+        async fn scan(&self, patch: Vec<u8>) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/v1/secret-scan")
+                .header("content-type", "text/x-diff")
+                .body(Body::from(patch))
+                .expect("should build the request");
+            self.send(request).await
+        }
+
+        async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
             let response = self
                 .router
                 .clone()
@@ -628,6 +702,50 @@ mod tests {
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["code"], json!("invalid_request"));
+    }
+
+    #[tokio::test]
+    async fn the_secret_scan_takes_a_patch_larger_than_other_bodies_and_fails_closed() {
+        // Arrange: other bodies stop at 1 KiB and patches at 64 KiB. The scanner is missing.
+        let fixture = Fixture::with(AgentConfig {
+            max_body: 1024,
+            max_diff_limit: 64 * 1024,
+            secret_scan: ScannerConfig {
+                program: "/nonexistent/gitleaks".into(),
+                ..ScannerConfig::default()
+            },
+            ..AgentConfig::default()
+        });
+        let line = format!("+{}\n", "x".repeat(99));
+        let patch = |lines: usize| {
+            format!(
+                "diff --git a/a.txt b/a.txt\nnew file mode 100644\nindex {}..{}\n--- /dev/null\n\
+                 +++ b/a.txt\n@@ -0,0 +1,{lines} @@\n{}",
+                "0".repeat(40),
+                "1".repeat(40),
+                line.repeat(lines)
+            )
+            .into_bytes()
+        };
+
+        // Act
+        let (scanned, failure) = fixture.scan(patch(40)).await;
+        let (too_large, refusal) = fixture.scan(patch(1_000)).await;
+        let (invalid, unread) = fixture.scan(b"not a patch\n".to_vec()).await;
+
+        // Assert
+        assert_eq!(scanned, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(failure["code"], json!("secret_scan_failed"));
+        assert!(
+            failure["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("/nonexistent/gitleaks")),
+            "should name the missing scanner: {failure}"
+        );
+        assert_eq!(too_large, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(refusal["code"], json!("payload_too_large"));
+        assert_eq!(invalid, StatusCode::BAD_REQUEST);
+        assert_eq!(unread["code"], json!("invalid_request"));
     }
 
     #[tokio::test]

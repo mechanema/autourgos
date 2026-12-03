@@ -12,12 +12,13 @@ use krixis_core::units::Timestamp;
 use crate::glob::{Case, Pattern, PatternError};
 use crate::path::{PathError, RepoPath};
 
-/// The built-in forbidden list: files that run code in CI or change the toolchain.
+/// The built-in forbidden list: files that run code in CI, change the toolchain, or weaken the
+/// checks of the repository.
 ///
 /// Each entry is a row of the table of section 7, "Forbidden Paths", in its order. An intent adds
 /// patterns with its own `forbidden_paths`, and cannot remove an entry: [`ForbiddenPaths`] always
 /// checks every one. Only an [`Override`] lifts an entry, for one path and one run.
-pub const BUILT_IN_FORBIDDEN_PATHS: [&str; 20] = [
+pub const BUILT_IN_FORBIDDEN_PATHS: [&str; 22] = [
     ".git/**",
     ".gitmodules",
     "**/.gitattributes",
@@ -38,6 +39,8 @@ pub const BUILT_IN_FORBIDDEN_PATHS: [&str; 20] = [
     ".github/CODEOWNERS",
     "docs/CODEOWNERS",
     "**/Cargo.lock",
+    "**/.gitleaks.toml",
+    "**/.gitleaksignore",
 ];
 
 /// How the forbidden lists match: they fold case.
