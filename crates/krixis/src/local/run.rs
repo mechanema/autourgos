@@ -13,6 +13,7 @@ use krixis_core::id::{EventId, RunId};
 use krixis_core::run::{ActivePhase, KillSwitch, Phase, Run, Start};
 use krixis_decider::{Confidence, MockDecider};
 use krixis_orchestrator::final_diff::{FinalDiff, final_diff};
+use krixis_orchestrator::github::NoGitHub;
 use krixis_orchestrator::layout;
 use krixis_orchestrator::{
     ArtifactStore as _, Clock as _, CommandError, Orchestrator, Ports, Report, RunStore as _,
@@ -215,6 +216,7 @@ impl<X: Sandbox> Local<'_, X> {
                 decider: self.decider,
                 artifacts: self.artifacts,
                 clock: &SystemClock,
+                github: &NoGitHub,
             },
             &settings,
         );

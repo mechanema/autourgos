@@ -13,6 +13,8 @@ use krixis_decider::Rubric;
 use krixis_policy::Calibrations;
 use serde::{Deserialize, Serialize};
 
+use crate::github::Repository;
+
 /// The settings of the loop, the same for every event of a run.
 ///
 /// They hold no secret: the host keeps its credentials in its own ports, such as the gateway token
@@ -54,6 +56,51 @@ pub struct Settings {
     /// minutes of wall time: this bound plus the longest command, such as a model call up to its
     /// gateway timeout, must stay below it. A wake cut by the limit costs a retry of its command.
     pub max_wake_ms: u64,
+    /// Where the GitHub writes may go, and how many a day (issue #14). Missing, every write is
+    /// denied.
+    #[serde(default)]
+    pub github: GitHubWriteSettings,
+}
+
+/// The default daily write cap of a managed repository: 20 writes a UTC day.
+///
+/// A run that asks one question takes four slots at most: the question, the push to the fork, the
+/// pull request and the notice of an escalation. Its retries reuse their slots. Twenty writes is
+/// five such runs a day on one repository, each with a pull request that a human reviews. The cap
+/// is a brake on a run or a loop that writes too much, not a quota: raise it in the settings.
+pub const DEFAULT_DAILY_WRITE_CAP: u32 = 20;
+
+/// The GitHub writes of the control plane (issue #14): the managed repositories, and the daily
+/// write cap of each one.
+///
+/// Every field has a default that denies: no list denies every write, and a cap of 0 does too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubWriteSettings {
+    /// The repositories that the factory may write to, as `owner/name`, compared without case.
+    /// The fork of each one is written through it. Empty, every write is denied.
+    ///
+    /// The ingress keeps its own copy, to drop the triggers of other repositories (ADR-0003):
+    /// both lists must be equal, and equal to the repositories that the installation of the App
+    /// selects (`docs/how-to/set-up-github-app-and-fork.md`).
+    #[serde(default)]
+    pub managed_repositories: Vec<Repository>,
+    /// How many writes each managed repository may take on one UTC day: comments, pushes to its
+    /// fork and pull requests together. 0 denies every write.
+    #[serde(default = "default_daily_write_cap")]
+    pub daily_write_cap: u32,
+}
+
+impl Default for GitHubWriteSettings {
+    fn default() -> Self {
+        Self {
+            managed_repositories: Vec::new(),
+            daily_write_cap: DEFAULT_DAILY_WRITE_CAP,
+        }
+    }
+}
+
+const fn default_daily_write_cap() -> u32 {
+    DEFAULT_DAILY_WRITE_CAP
 }
 
 /// The limits of the sandbox calls.
@@ -171,9 +218,45 @@ impl Rubrics {
 #[cfg(test)]
 mod tests {
     use krixis_core::units::Cost;
+    use serde_json::json;
     use similar_asserts::assert_eq;
 
-    use super::SandboxSettings;
+    use super::{DEFAULT_DAILY_WRITE_CAP, GitHubWriteSettings, SandboxSettings};
+    use crate::github::Repository;
+
+    #[test]
+    fn missing_github_settings_deny_every_write() {
+        let missing: GitHubWriteSettings = serde_json::from_value(json!({})).expect("parses");
+
+        assert!(missing.managed_repositories.is_empty());
+        assert_eq!(missing.daily_write_cap, DEFAULT_DAILY_WRITE_CAP);
+        assert_eq!(missing, GitHubWriteSettings::default());
+    }
+
+    #[test]
+    fn github_settings_read_owner_slash_name_and_refuse_anything_else() {
+        let settings: GitHubWriteSettings = serde_json::from_value(json!({
+            "managed_repositories": ["Mechanema/Krixis"],
+            "daily_write_cap": 3,
+        }))
+        .expect("parses");
+
+        assert_eq!(
+            settings.managed_repositories,
+            [Repository::parse("Mechanema/Krixis").expect("valid")]
+        );
+        assert_eq!(settings.daily_write_cap, 3);
+        assert!(
+            serde_json::from_value::<GitHubWriteSettings>(json!({
+                "managed_repositories": ["mechanema"],
+            }))
+            .is_err(),
+            "a repository without its owner is refused"
+        );
+        assert!(
+            serde_json::from_value::<GitHubWriteSettings>(json!({"daily_write_cap": -1})).is_err()
+        );
+    }
 
     #[test]
     fn run_time_is_charged_per_millisecond_rounded_up() {

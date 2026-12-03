@@ -7,12 +7,13 @@ and opens each pull request from that fork on the managed repository. It authent
 write that reaches one repository. A human approves every pull request: the App can neither approve nor bypass that
 approval.
 
-This guide is the deployment checklist of issue [#15]. Each step names the GitHub or Cloudflare documentation that its
+This guide is the deployment checklist of issues [#15] and [#14]. Each step names the GitHub or Cloudflare documentation that its
 settings come from. The design is in the specification, section
 [Pull Requests from a Fork](../specification.md#pull-requests-from-a-fork).
 
-Every GitHub write is denied until issue [#14] builds the `managed_repositories` check and the daily write cap, and
-issue [#7] the commit through the Git Data API. You can set up everything below before then.
+Krixis checks every GitHub write against `managed_repositories` and a daily write cap per repository (issue [#14]),
+which step 8 sets. It posts the question of a run and the notice of its end as comments on the issue. The commit to the
+fork and the pull request wait for issue [#7]: until then they fail. You can set up everything below before then.
 
 ## Prerequisites
 
@@ -120,6 +121,11 @@ Install the App twice ([GitHub: installing your own GitHub App]), each time with
 A token reaches the repositories of one installation only. Krixis mints one per write, for one repository: the fork for
 a commit, the managed repository for a pull request or a comment.
 
+Select exactly the repositories of `managed_repositories` (step 8) on each account that owns managed repositories, and
+exactly their forks on the fork owner account. GitHub grants a token only the repositories that its installation selects
+([GitHub: installation tokens]), so a write that the check of Krixis misses fails at GitHub. When you add or remove a
+managed repository, change the selection and the list together.
+
 ### 6. Require a Human Approval on Each Managed Repository
 
 On each managed repository, under **Settings**, **Rules**, **Rulesets**, create a branch ruleset
@@ -157,14 +163,44 @@ approves the run first. Do not add a `pull_request_target` workflow that builds 
 runs in the context of the default branch of the base repository, with the secrets that its workflow uses
 ([GitHub: pull_request_target event]).
 
+### 8. Set the Managed Repositories and the Daily Write Cap
+
+The settings of the loop, the `KRIXIS_RUN_SETTINGS` variable of `krixis-worker`, hold them under `github`:
+
+```json
+{
+  "github": {
+    "managed_repositories": ["mechanema/krixis"],
+    "daily_write_cap": 20
+  }
+}
+```
+
+| Field                  | Value                                                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `managed_repositories` | Each managed repository, as `owner/name`. Krixis compares them without case. Missing or empty, every write is denied.                                 |
+| `daily_write_cap`      | The writes that each managed repository may take on one UTC day: comments, pushes to its fork and pull requests. 20 by default; 0 denies every write. |
+
+Keep `managed_repositories` equal to the list of the ingress and to the selection of step 5.
+
+The cap of each repository lives in the Durable Object of the `WRITE_CAP` binding, which `wrangler.jsonc` declares with
+its SQLite storage. When a write takes the last slot of the day, or the cap denies one, Krixis logs a JSON line at error
+level with `"alert": "krixis.write_cap.reached"`. Turn Workers Logs on for the Worker, and add a log-query alert on that
+field to be notified by email, webhook or PagerDuty ([Workers Logs]).
+
 ## Verify It Works
 
 - `npx wrangler@4.170.0 secret list`, from `crates/krixis-worker`, lists `GITHUB_APP_PRIVATE_KEY`, without its value.
 - The page of each fork says that it is forked from its managed repository, and its Actions are disabled.
 - In the settings of each account, the installation of the App lists only the selected repositories.
 - On each managed repository, the ruleset is Active, its bypass list holds no App, and it requires at least one approval.
-- Until issue [#14], each `WriteGitHub` of a run fails with `CommandFailed`, and its error starts with
-  `GitHub writes are off until issue #14`.
+- Once the intent of a run names its repository and its issue, a run whose triage asks for a clarification posts its
+  question as a comment on that issue, once, ending with a hidden `<!-- krixis-write run=... command=... -->` marker.
+  The queue consumer of issue [#20] fills them; until then, deliver an intent with `repository` and `issue` through the
+  development route `POST /dev/runs/<run_id>/events`.
+- A write of a run on a repository outside `managed_repositories` fails with `CommandFailed`, and its error says
+  `is not in managed_repositories`.
+- Until issue [#7], a push or a pull request fails with `CommandFailed`, and its error names issue #7.
 
 ## Troubleshooting
 
@@ -185,16 +221,30 @@ delete it, then fork again, as in step 4.
 **Problem**: A pull request stops with "no active ruleset on branch" or "can bypass every ruleset".
 **Solution**: Create the ruleset of step 6, in Active mode, and remove the App from its bypass list.
 
+**Problem**: A write fails with "managed_repositories is empty" or "is not in managed_repositories".
+**Solution**: Add the repository to `managed_repositories`, as in step 8, and to the selection of step 5.
+
+**Problem**: A write fails with "the daily write cap of ... is reached".
+**Solution**: The repository took its writes of the day. Writes resume on the next UTC day. If the volume is expected,
+raise `daily_write_cap`; if not, look for the run that writes too much.
+
+**Problem**: A write fails with "cannot reach the daily write cap".
+**Solution**: The `WRITE_CAP` binding or its class is missing from the deployed Worker. Deploy the `wrangler.jsonc` of
+`crates/krixis-worker`, which declares both.
+
 ## Related
 
 - [Specification: Pull Requests from a Fork](../specification.md#pull-requests-from-a-fork): why one token per write, who
   owns the fork, and how the private key is used.
+- [Specification: Managed Repositories and Daily Write Cap](../specification.md#managed-repositories-and-daily-write-cap):
+  the check point of every write, the cap, its alert, and what GitHub rejects.
 - [Specification: Who Holds Which Credential](../specification.md#who-holds-which-credential).
 - [Check your changes before a pull request](check-your-changes.md).
 
 [#7]: https://github.com/mechanema/krixis/issues/7
 [#14]: https://github.com/mechanema/krixis/issues/14
 [#15]: https://github.com/mechanema/krixis/issues/15
+[#20]: https://github.com/mechanema/krixis/issues/20
 [GitHub: about rulesets]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
 [GitHub: Actions settings of a repository]: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository
 [GitHub: approving workflow runs from forks]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks
@@ -203,6 +253,7 @@ delete it, then fork again, as in step 4.
 [GitHub: creating rulesets for a repository]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository
 [GitHub: fork a repository]: https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo
 [GitHub: generating a JWT]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app
+[GitHub: installation tokens]: https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
 [GitHub: installing your own GitHub App]: https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app
 [GitHub: managing private keys]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps
 [GitHub: permissions for GitHub Apps]: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps
@@ -216,6 +267,7 @@ delete it, then fork again, as in step 4.
 [Secrets Store: manage secrets]: https://developers.cloudflare.com/secrets-store/manage-secrets/
 [W3C: Web Cryptography API]: https://www.w3.org/TR/WebCryptoAPI/#rsassa-pkcs1-operations-import-key
 [Workers: environment variables]: https://developers.cloudflare.com/workers/configuration/environment-variables/
+[Workers Logs]: https://developers.cloudflare.com/workers/observability/logs/workers-logs/
 [Workers: limits]: https://developers.cloudflare.com/workers/platform/limits/#environment-variables
 [Workers: Web Crypto]: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/
 [Wrangler: secret put]: https://developers.cloudflare.com/workers/wrangler/commands/workers/#secret-put

@@ -19,6 +19,7 @@ use krixis_decider::Decider;
 
 use crate::context::{CommandError, RunContext};
 use crate::error::LoopError;
+use crate::github::GitHubWriter;
 use crate::intent::Intent;
 use crate::layout;
 use crate::ports::{ArtifactStore, Clock, Sandbox};
@@ -29,7 +30,7 @@ use crate::store::{
 
 /// The ports of the loop: everything it reads and calls, brought by the host.
 #[derive(Debug)]
-pub struct Ports<'a, S, M, X, D, A, C> {
+pub struct Ports<'a, S, M, X, D, A, C, G> {
     /// The storage of the run.
     pub store: &'a S,
     /// The model of the agents: [`GatewayClient`](crate::gateway::GatewayClient) in the Worker,
@@ -43,6 +44,9 @@ pub struct Ports<'a, S, M, X, D, A, C> {
     pub artifacts: &'a A,
     /// The clock.
     pub clock: &'a C,
+    /// The GitHub writes of the run, behind their check point (issue #14): the question and the
+    /// notice. A host without a GitHub App passes [`NoGitHub`](crate::github::NoGitHub).
+    pub github: &'a G,
 }
 
 /// What one call of the loop did, for the logs of the host.
@@ -70,8 +74,8 @@ pub struct Report {
 /// Durable Object, the alarm handler. [`start`](Self::start) and [`deliver`](Self::deliver) apply an
 /// event and store it, then the host sets the alarm to [`next_alarm`](Self::next_alarm).
 #[derive(Debug)]
-pub struct Orchestrator<'a, S, M, X, D, A, C> {
-    pub(crate) ports: Ports<'a, S, M, X, D, A, C>,
+pub struct Orchestrator<'a, S, M, X, D, A, C, G> {
+    pub(crate) ports: Ports<'a, S, M, X, D, A, C, G>,
     pub(crate) settings: &'a Settings,
 }
 
@@ -115,7 +119,7 @@ struct Applying {
     fired: Option<Slot>,
 }
 
-impl<'a, S, M, X, D, A, C> Orchestrator<'a, S, M, X, D, A, C>
+impl<'a, S, M, X, D, A, C, G> Orchestrator<'a, S, M, X, D, A, C, G>
 where
     S: RunStore,
     M: ModelClient,
@@ -123,10 +127,11 @@ where
     D: Decider,
     A: ArtifactStore,
     C: Clock,
+    G: GitHubWriter,
 {
     /// The loop of the run that `ports.store` holds.
     #[must_use]
-    pub const fn new(ports: Ports<'a, S, M, X, D, A, C>, settings: &'a Settings) -> Self {
+    pub const fn new(ports: Ports<'a, S, M, X, D, A, C, G>, settings: &'a Settings) -> Self {
         Self { ports, settings }
     }
 

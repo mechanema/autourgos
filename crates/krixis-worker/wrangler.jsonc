@@ -29,7 +29,8 @@
   // Not set here either, see src/github.rs and docs/how-to/set-up-github-app-and-fork.md: GITHUB_APP_CLIENT_ID (the
   // client ID of the factory's GitHub App) and KRIXIS_FORK_OWNER (the account that owns its forks), variables of each
   // deployment, and GITHUB_APP_PRIVATE_KEY, the private key of the App converted to PKCS#8, a secret. Without them,
-  // every GitHub write fails; until issue #14 every write is denied anyway.
+  // every GitHub write fails. The managed repositories and the daily write cap are in KRIXIS_RUN_SETTINGS, under
+  // `github`: without them, every GitHub write is denied (issue #14).
   "vars": {
     "KRIXIS_DEV_ROUTES": "enabled",
     "KRIXIS_KILL_SWITCH": "off"
@@ -61,14 +62,25 @@
       {
         "name": "RUN",
         "class_name": "RunObject"
+      },
+      // The ledger of the daily write cap of each managed repository, one object per repository (issue #14): see
+      // src/cap.rs. The run's Durable Object reaches it through this binding.
+      {
+        "name": "WRITE_CAP",
+        "class_name": "WriteCapObject"
       }
     ]
   },
-  // The declarative form of the SQLite storage of the class: Cloudflare documents `exports` as the replacement of the
+  // The declarative form of the SQLite storage of each class: Cloudflare documents `exports` as the replacement of the
   // `migrations` array (a `new_sqlite_classes` migration), and rejects a configuration that holds both for a Durable
-  // Object class. The run loop needs the SQLite storage: src/storage.rs.
+  // Object class. A new class is one more entry here, with no migration tag ("Durable Objects migrations", checked on
+  // 2026-12-03). The run loop needs the SQLite storage (src/storage.rs), and so does the ledger (src/cap.rs).
   "exports": {
     "RunObject": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "WriteCapObject": {
       "type": "durable-object",
       "storage": "sqlite"
     }

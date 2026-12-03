@@ -1,17 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 
-//! The GitHub port of the Worker (issue #15): the client of `krixis-orchestrator` over `Fetch`, with
-//! the App JWT signed by the Web Crypto API of the Workers runtime.
+//! The GitHub port of the Worker (issues #15 and #14): the client of `krixis-orchestrator` over
+//! `Fetch`, with the App JWT signed by the Web Crypto API of the Workers runtime, and the check
+//! point of issue #14 ([`ManagedGuard`]) over the ledgers of the daily write cap (`DurableCap`, in
+//! `src/cap.rs`).
 //!
-//! | Binding                  | Kind     | Holds                                                         |
-//! | ------------------------ | -------- | ------------------------------------------------------------- |
-//! | `GITHUB_APP_PRIVATE_KEY` | Secret   | The private key of the factory's GitHub App, as PKCS#8 PEM.   |
-//! | `GITHUB_APP_CLIENT_ID`   | Variable | The client ID of the App: the `iss` of its JWT.               |
-//! | `KRIXIS_FORK_OWNER`      | Variable | The account that owns the forks of the managed repositories. |
+//! | Binding                  | Kind           | Holds                                                         |
+//! | ------------------------ | -------------- | ------------------------------------------------------------- |
+//! | `GITHUB_APP_PRIVATE_KEY` | Secret         | The private key of the factory's GitHub App, as PKCS#8 PEM.   |
+//! | `GITHUB_APP_CLIENT_ID`   | Variable       | The client ID of the App: the `iss` of its JWT.               |
+//! | `KRIXIS_FORK_OWNER`      | Variable       | The account that owns the forks of the managed repositories. |
+//! | `WRITE_CAP`              | Durable Object | The ledger of the daily write cap of each repository.         |
 //!
-//! The deployment checklist, `docs/how-to/set-up-github-app-and-fork.md`, sets them. A missing
-//! binding fails every write: the port never falls back to another credential.
+//! `managed_repositories` and the daily write cap come with the settings of the loop
+//! (`KRIXIS_RUN_SETTINGS`, under `github`). The deployment checklist,
+//! `docs/how-to/set-up-github-app-and-fork.md`, sets them. A missing binding fails every write: the
+//! port never falls back to another credential, and never writes without its check point.
 //!
 //! # Signing
 //!
@@ -25,22 +30,17 @@
 //! as patched, but the runtime's own implementation keeps RSA arithmetic out of the Wasm module
 //! (issue #21) and lets the key stay non-extractable.
 //!
-//! # Not wired yet
-//!
-//! The loop does not hold this port yet: the intent of a run carries no repository (issue #20),
-//! and the check point of every write denies it until issue #14
-//! ([`NoWritesYet`]). Issue #14 adds the port to the ports of the loop.
-//!
 //! [Workers: Web Crypto]: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/
 
 use core::cell::RefCell;
 use core::fmt;
 
 use krixis_core::units::Timestamp;
+use krixis_orchestrator::GitHubWriteSettings;
 use krixis_orchestrator::github::jwt::{SignError, Signer};
 use krixis_orchestrator::github::key::{Pkcs8Der, pkcs8_der};
 use krixis_orchestrator::github::{
-    GitHubClient, GitHubError, GitHubSettings, NoWritesYet, WriteRequest, Written,
+    GitHubClient, GitHubError, GitHubSettings, GitHubWriter, ManagedGuard, WriteRequest, Written,
 };
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::{CryptoKey, SubtleCrypto, WorkerGlobalScope};
@@ -48,6 +48,7 @@ use worker::Env;
 use worker::js_sys::{self, Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use worker::wasm_bindgen_futures::JsFuture;
 
+use crate::cap::DurableCap;
 use crate::ports::FetchHttp;
 
 /// The Worker secret that holds the private key of the App, as PKCS#8 PEM. Set it with `wrangler
@@ -145,9 +146,13 @@ fn js_error(error: JsValue) -> SignError {
     SignError(worker::Error::from(error).to_string())
 }
 
+/// The client of the run: `Fetch`, Web Crypto, and the check point of issue #14 over the ledgers
+/// of the Durable Objects.
+type Client = GitHubClient<FetchHttp, WebCryptoSigner, ManagedGuard<DurableCap>>;
+
 /// The GitHub port of the run: the client of the factory's App, or why it is not configured.
 pub struct GitHubPort {
-    client: Result<GitHubClient<FetchHttp, WebCryptoSigner, NoWritesYet>, String>,
+    client: Result<Client, String>,
 }
 
 impl fmt::Debug for GitHubPort {
@@ -163,46 +168,32 @@ impl fmt::Debug for GitHubPort {
 }
 
 impl GitHubPort {
-    /// The GitHub port of `env`: the App of its variables, with the key of its secret. A missing
-    /// or invalid binding makes every write fail with the reason, which never quotes the key.
+    /// The GitHub port of `env`: the App of its variables, with the key of its secret, and the
+    /// check point of `writes` over the ledgers of the `WRITE_CAP` binding. A missing or invalid
+    /// binding makes every write fail with the reason, which never quotes the key.
     #[must_use]
-    pub fn from_env(env: &Env) -> Self {
+    pub fn from_env(env: &Env, writes: &GitHubWriteSettings) -> Self {
         Self {
-            client: client(env),
+            client: client(env, writes),
         }
     }
+}
 
-    /// Makes one write through the client, at `now`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`GitHubPortError`]: the port is not configured, or the client failed. Until issue
-    /// #14 the check point of the client denies every write.
-    pub async fn write(
+impl GitHubWriter for GitHubPort {
+    async fn write(
         &self,
         request: &WriteRequest<'_>,
         now: Timestamp,
-    ) -> Result<Written, GitHubPortError> {
+    ) -> Result<Written, GitHubError> {
         match &self.client {
-            Ok(client) => Ok(client.write(request, now).await?),
-            Err(reason) => Err(GitHubPortError::Missing(reason.clone())),
+            Ok(client) => client.write(request, now).await,
+            Err(reason) => Err(GitHubError::NotConfigured(reason.clone())),
         }
     }
 }
 
-/// A write through the GitHub port that failed.
-#[derive(Debug, thiserror::Error)]
-pub enum GitHubPortError {
-    /// The client failed, or its check point denied the write.
-    #[error(transparent)]
-    GitHub(#[from] GitHubError),
-    /// The GitHub App is not configured.
-    #[error("the GitHub App is not configured: {0}")]
-    Missing(String),
-}
-
-/// The client of the App that `env` configures.
-fn client(env: &Env) -> Result<GitHubClient<FetchHttp, WebCryptoSigner, NoWritesYet>, String> {
+/// The client of the App that `env` configures, behind the check point of `writes`.
+fn client(env: &Env, writes: &GitHubWriteSettings) -> Result<Client, String> {
     let var = |name: &str| {
         env.var(name)
             .map(|value| value.to_string())
@@ -216,10 +207,11 @@ fn client(env: &Env) -> Result<GitHubClient<FetchHttp, WebCryptoSigner, NoWrites
         .to_string();
     // The error names the format, never the key.
     let key = pkcs8_der(&pem).map_err(|error| format!("{PRIVATE_KEY_SECRET}: {error}"))?;
+    let guard = ManagedGuard::new(writes.clone(), settings.clone(), DurableCap::from_env(env));
     Ok(GitHubClient::new(
         FetchHttp,
         WebCryptoSigner::new(key),
-        NoWritesYet,
+        guard,
         settings,
     ))
 }

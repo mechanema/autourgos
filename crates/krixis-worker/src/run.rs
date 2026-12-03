@@ -4,8 +4,8 @@
 //! The run Durable Object, one per `run_id`, and the sandbox Container it owns.
 //!
 //! The object runs the loop of `krixis-orchestrator` ([ADR-0001]): this module only builds its
-//! ports — the SQLite storage of the object, AI Gateway, the Container, R2 and the clock — and
-//! routes the events and the alarm to it.
+//! ports — the SQLite storage of the object, AI Gateway, the Container, R2, the clock and the
+//! GitHub App — and routes the events and the alarm to it.
 //!
 //! - `POST /events` applies one event of the queue consumer (issue #20): a JSON [`Delivery`]. It
 //!   runs no command: it stores the event, then sets the alarm.
@@ -25,13 +25,16 @@
 //! | `AI_GATEWAY_TOKEN`      | Secret   | The AI Gateway token: the only credential of model calls.     |
 //! | `AI_GATEWAY_ACCOUNT_ID` | Variable | The Cloudflare account of the gateway.                        |
 //! | `AI_GATEWAY_ID`         | Variable | The gateway.                                                  |
-//! | `KRIXIS_RUN_SETTINGS`   | Variable | The settings of the loop, as JSON text: model, prices, gates. |
+//! | `KRIXIS_RUN_SETTINGS`   | Variable | The settings of the loop, as JSON text: model, prices, gates, |
+//! |                         |          | and `github`: `managed_repositories` and the daily write cap. |
 //! | `KRIXIS_KILL_SWITCH`    | Variable | `off` lets runs call; any other value, or none, holds them.   |
 //! | `ARTIFACTS`             | R2       | The run artifacts, under `runs/<run_id>/`.                    |
 //!
 //! The GitHub App has its own bindings, read by [`crate::github`]: `GITHUB_APP_PRIVATE_KEY`
-//! (secret), `GITHUB_APP_CLIENT_ID` and `KRIXIS_FORK_OWNER` (variables). The loop does not hold
-//! the GitHub port yet (issues #14 and #20).
+//! (secret), `GITHUB_APP_CLIENT_ID` and `KRIXIS_FORK_OWNER` (variables), and `WRITE_CAP`, the
+//! Durable Objects of the daily write cap ([`crate::cap`]). The loop posts the question and the
+//! notice through that port (issue #14); the intent of a run names its repository and its issue
+//! once the queue consumer fills them (issue #20).
 //!
 //! The Anthropic key never reaches the Worker: AI Gateway holds it (BYOK). A missing gateway
 //! setting fails each model call with `CommandFailed`, and missing settings fail the event.
@@ -59,6 +62,7 @@ use worker::{
     console_log, durable_object,
 };
 
+use crate::github::GitHubPort;
 use crate::ports::{
     ARTIFACTS_BINDING, ContainerSandbox, ModelPort, NoDecider, R2Artifacts, WorkerClock,
 };
@@ -97,8 +101,8 @@ pub enum Delivery {
     Start {
         /// The event id: the delivery id of the webhook.
         id: EventId,
-        /// The intent of the run.
-        intent: Intent,
+        /// The intent of the run, boxed: it is much larger than the other variant.
+        intent: Box<Intent>,
         /// The limits and the settings of the run.
         start: Start,
     },
@@ -195,6 +199,7 @@ impl RunObject {
         let sandbox = ContainerSandbox::new(&self.state);
         let artifacts = self.artifacts()?;
         let decider = NoDecider::new();
+        let github = GitHubPort::from_env(&self.env, &settings.github);
         let orchestrator = Orchestrator::new(
             Ports {
                 store: &store,
@@ -203,12 +208,13 @@ impl RunObject {
                 decider: &decider,
                 artifacts: &artifacts,
                 clock: &WorkerClock,
+                github: &github,
             },
             &settings,
         );
         let report = match delivery {
             Delivery::Start { id, intent, start } => {
-                orchestrator.start(id, intent, start, kill_switch).await
+                orchestrator.start(id, *intent, start, kill_switch).await
             }
             Delivery::Event { id, event } => orchestrator.deliver(id, event, kill_switch),
         }
@@ -228,6 +234,7 @@ impl RunObject {
         let sandbox = ContainerSandbox::new(&self.state);
         let artifacts = self.artifacts()?;
         let decider = NoDecider::new();
+        let github = GitHubPort::from_env(&self.env, &settings.github);
         let orchestrator = Orchestrator::new(
             Ports {
                 store: &store,
@@ -236,6 +243,7 @@ impl RunObject {
                 decider: &decider,
                 artifacts: &artifacts,
                 clock: &WorkerClock,
+                github: &github,
             },
             &settings,
         );

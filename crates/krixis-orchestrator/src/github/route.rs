@@ -184,6 +184,10 @@ pub struct PullRequestText {
 
 /// The hidden marker that a comment of the factory ends with: the run and the idempotency key of
 /// the command. A retry of the command looks for it on the issue before it posts.
+///
+/// The marker is predictable: anyone who can comment on the issue can write it. A retry trusts
+/// only a comment that the App of the factory wrote ([`find_marker`]), so a marker planted by
+/// someone else cannot hide the comment of the factory.
 #[must_use]
 pub fn marker(run_id: &RunId, key: CommandId) -> String {
     format!(
@@ -199,24 +203,68 @@ struct Comment {
     id: u64,
     #[serde(default)]
     body: Option<String>,
+    /// The GitHub App that wrote the comment, if an App did. GitHub sets it; a user cannot.
+    #[serde(default)]
+    performed_via_github_app: Option<CommentApp>,
 }
 
-/// The id of the comment of `comments`, a page of the comments of an issue, that holds `marker`.
+/// The App of a comment: `performed_via_github_app`, a nullable GitHub App whose `client_id` is a
+/// string (REST API description of GitHub, version 2026-03-10, checked on 2026-12-03).
+#[derive(Deserialize)]
+struct CommentApp {
+    #[serde(default)]
+    client_id: Option<String>,
+}
+
+impl Comment {
+    /// Whether the App whose client ID is `app_client_id` wrote this comment and its body holds
+    /// `marker`.
+    fn is_marked_by(&self, marker: &str, app_client_id: &str) -> bool {
+        let by_the_app = self
+            .performed_via_github_app
+            .as_ref()
+            .and_then(|app| app.client_id.as_deref())
+            .is_some_and(|client_id| client_id == app_client_id);
+        by_the_app
+            && self
+                .body
+                .as_deref()
+                .is_some_and(|body| body.contains(marker))
+    }
+}
+
+/// The id of the comment of `comments`, a page of the comments of an issue, that holds `marker`
+/// and that the App whose client ID is `app_client_id` wrote. A comment by anyone else is never
+/// taken for the comment of the factory, whatever its body.
 ///
 /// # Errors
 ///
 /// Returns the serde error when the page is not a list of comments.
-pub fn find_marker(comments: &[u8], marker: &str) -> Result<Option<u64>, serde_json::Error> {
+pub fn find_marker(
+    comments: &[u8],
+    marker: &str,
+    app_client_id: &str,
+) -> Result<Option<u64>, serde_json::Error> {
+    scan_comments(comments, marker, app_client_id).map(|(found, _)| found)
+}
+
+/// The id of the comment of `comments` that [`find_marker`] finds, and how many comments the page
+/// holds: a page shorter than asked for is the last one.
+///
+/// # Errors
+///
+/// Returns the serde error when the page is not a list of comments.
+pub(super) fn scan_comments(
+    comments: &[u8],
+    marker: &str,
+    app_client_id: &str,
+) -> Result<(Option<u64>, usize), serde_json::Error> {
     let comments: Vec<Comment> = serde_json::from_slice(comments)?;
-    Ok(comments
-        .into_iter()
-        .find(|comment| {
-            comment
-                .body
-                .as_deref()
-                .is_some_and(|body| body.contains(marker))
-        })
-        .map(|comment| comment.id))
+    let found = comments
+        .iter()
+        .find(|comment| comment.is_marked_by(marker, app_client_id))
+        .map(|comment| comment.id);
+    Ok((found, comments.len()))
 }
 
 /// The body of a validation error.
@@ -451,19 +499,44 @@ mod tests {
     #[test]
     fn a_retry_finds_its_comment_by_the_marker_of_its_command() {
         let mark = marker(&run_id(), CommandId(7));
+        let app = json!({"id": 1, "client_id": "Iv23liTEST"});
         let page = json!([
             {"id": 1, "body": "a human comment"},
-            {"id": 2, "body": alloc::format!("The question.\n\n{}", marker(&run_id(), CommandId(70)))},
-            {"id": 3, "body": alloc::format!("The question.\n\n{mark}")},
+            {"id": 2, "body": alloc::format!("The question.\n\n{}", marker(&run_id(), CommandId(70))),
+             "performed_via_github_app": app},
+            {"id": 3, "body": alloc::format!("The question.\n\n{mark}"), "performed_via_github_app": app},
             {"id": 4, "body": null},
         ]);
 
-        let found = find_marker(page.to_string().as_bytes(), &mark).expect("a page");
+        let found = find_marker(page.to_string().as_bytes(), &mark, "Iv23liTEST").expect("a page");
 
         assert_eq!(mark, "<!-- krixis-write run=krixis-42 command=7 -->");
         assert_eq!(found, Some(3), "command 70 is another command");
-        assert_eq!(find_marker(b"[]", &mark).expect("a page"), None);
-        assert!(find_marker(b"{}", &mark).is_err());
+        assert_eq!(
+            find_marker(b"[]", &mark, "Iv23liTEST").expect("a page"),
+            None
+        );
+        assert!(find_marker(b"{}", &mark, "Iv23liTEST").is_err());
+    }
+
+    #[test]
+    fn a_marker_that_the_app_did_not_write_is_ignored() {
+        let mark = marker(&run_id(), CommandId(7));
+        let body = alloc::format!("Nothing to see.\n\n{mark}");
+        let page = json!([
+            {"id": 1, "body": body},
+            {"id": 2, "body": body, "performed_via_github_app": null},
+            {"id": 3, "body": body, "performed_via_github_app": {"id": 9, "client_id": "Iv23liOTHER"}},
+            {"id": 4, "body": body, "performed_via_github_app": {"id": 9}},
+            {"id": 5, "body": body, "performed_via_github_app": {"id": 1, "client_id": "iv23litest"}},
+        ]);
+
+        let found = find_marker(page.to_string().as_bytes(), &mark, "Iv23liTEST").expect("a page");
+
+        assert_eq!(
+            found, None,
+            "a user, another App, or an App with no client ID cannot plant the marker"
+        );
     }
 
     #[test]

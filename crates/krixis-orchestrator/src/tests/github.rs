@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (C) Nicolas Lamirault <nicolas.lamirault@gmail.com>
 // SPDX-License-Identifier: Apache-2.0
 
-//! Commands whose issue is not done yet fail clearly: `WriteGitHub` (issues #14 and #7), and a
-//! `clarify` outcome while GitHub writes are off.
+//! The GitHub writes of the loop (issue #14): the question and the notice go through the GitHub
+//! port, once per command across its retries; the commit and the pull request fail with an error
+//! that names issue #7; a run without a repository or an issue fails its writes clearly; and a
+//! `clarify` outcome while GitHub writes are off stores the question.
 
-use krixis_agent::ReplayClient;
-use krixis_core::run::{CloseReason, EscalationReason, Phase, RunConfig};
+use krixis_agent::{ModelClient, ReplayClient};
+use krixis_core::run::{CloseReason, Command, EscalationReason, GitHubWrite, Phase, RunConfig};
+use krixis_decider::Decider;
 use similar_asserts::assert_eq;
 
-use super::harness::{Harness, config, decider_with};
+use super::harness::{Harness, confident_decider, config, decider_with, happy_replies, intent};
+use crate::github::WriteKind;
 
 /// A triage that asks the requester a question: `TRIAGE-03 = false @ 0.92`, example T-7.
 fn clarifying_harness() -> Harness<ReplayClient, krixis_decider::MockDecider> {
@@ -18,49 +22,264 @@ fn clarifying_harness() -> Harness<ReplayClient, krixis_decider::MockDecider> {
     )
 }
 
-#[test]
-fn write_github_fails_with_a_clear_error_and_never_silently() {
-    // Arrange: GitHub writes on, so the question is a GitHub comment.
-    let harness = clarifying_harness();
-    harness.start(RunConfig {
+/// The limits of the tests, with GitHub writes on.
+fn writing() -> RunConfig {
+    RunConfig {
         github_writes: true,
         ..config()
+    }
+}
+
+fn phase<M: ModelClient, D: Decider>(harness: &Harness<M, D>) -> Option<Phase> {
+    harness
+        .snapshot()
+        .run
+        .as_ref()
+        .map(krixis_core::run::Run::phase)
+}
+
+#[test]
+fn a_clarify_outcome_posts_the_question_then_the_notice_of_its_deadline() {
+    // Arrange
+    let harness = clarifying_harness();
+    harness.start(writing());
+
+    // Act: one wake runs the triage and posts the question.
+    let asked = harness.wake();
+
+    // Assert
+    assert_eq!(asked.phase, Some(Phase::AwaitingHuman));
+    assert!(asked.failures.is_empty(), "{:?}", asked.failures);
+    let calls = harness.github.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let question = &calls[0];
+    assert_eq!(question.kind, WriteKind::Question);
+    assert_eq!(question.managed, "mechanema/krixis");
+    assert_eq!(question.issue, Some(14));
+    let body = question.body.as_deref().unwrap_or_default();
+    assert!(
+        body.contains("Reply with a comment on this issue") && body.contains("krixis-loop-test"),
+        "{body}"
+    );
+    assert!(
+        harness
+            .artifacts
+            .keys()
+            .iter()
+            .all(|key| !key.contains("/questions/")),
+        "the question is a comment, not an artifact"
+    );
+
+    // Act: nobody answers before the deadline.
+    let reports = harness.run_to_rest();
+
+    // Assert: the run closes, and says so on the issue.
+    assert!(reports.iter().all(|report| report.failures.is_empty()));
+    assert_eq!(
+        phase(&harness),
+        Some(Phase::Closed(CloseReason::Unanswered))
+    );
+    let calls = harness.github.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[1].kind, WriteKind::Notice);
+    assert_ne!(
+        calls[0].key, calls[1].key,
+        "each comment has its own command"
+    );
+    assert!(
+        calls[1]
+            .body
+            .as_deref()
+            .is_some_and(|body| body.contains("nobody answered its question")),
+        "{calls:?}"
+    );
+    assert_eq!(harness.github.posted(), 2);
+}
+
+#[test]
+fn a_question_cut_by_a_crash_is_retried_with_its_key_and_posted_once() {
+    // Arrange: the comment is posted, and the object is evicted before its result is stored.
+    let harness = clarifying_harness();
+    harness.start(writing());
+    harness.store.fail_once(|commit, snapshot| {
+        commit.finished.is_some_and(|attempt| {
+            snapshot.dispatches.iter().any(|dispatch| {
+                dispatch.attempt == attempt
+                    && matches!(
+                        dispatch.command,
+                        Command::WriteGitHub {
+                            write: GitHubWrite::Question,
+                            ..
+                        }
+                    )
+            })
+        })
     });
+
+    // Act
+    let cut = pollster::block_on(
+        harness
+            .orchestrator()
+            .wake(krixis_core::run::KillSwitch::Off),
+    );
+    harness.run_to_rest();
+
+    // Assert: the retry keeps the key of the command and finds the comment; then the deadline
+    // closes the run with its notice.
+    assert!(cut.is_err(), "the wake should stop on the failed commit");
+    let calls = harness.github.calls();
+    let kinds: Vec<WriteKind> = calls.iter().map(|call| call.kind).collect();
+    assert_eq!(
+        kinds,
+        [WriteKind::Question, WriteKind::Question, WriteKind::Notice],
+        "the attempt, its retry, then the notice"
+    );
+    assert_eq!(
+        calls[0].key, calls[1].key,
+        "a retry keeps the idempotency key"
+    );
+    assert_eq!(
+        harness.github.posted(),
+        2,
+        "the question once, and the notice"
+    );
+    assert_eq!(
+        phase(&harness),
+        Some(Phase::Closed(CloseReason::Unanswered))
+    );
+}
+
+#[test]
+fn a_denied_write_fails_its_command_with_the_reason_of_the_check_point() {
+    // Arrange: the cap denies the question and its retries.
+    let harness = clarifying_harness();
+    let reason = "the daily write cap of mechanema/krixis is reached";
+    for _ in 0..3 {
+        harness.github.deny_next(reason);
+    }
+    harness.start(writing());
 
     // Act
     let reports = harness.run_to_rest();
 
-    // Assert: the question fails until its retries run out, then the notice of the escalation
-    // fails the same way, and the run stops there.
+    // Assert: the retries run out, and the notice of the escalation is posted.
+    let failures: Vec<_> = reports
+        .iter()
+        .flat_map(|report| report.failures.iter())
+        .collect();
+    assert_eq!(failures.len(), 3, "three attempts of the question");
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.message.contains(reason)),
+        "{failures:?}"
+    );
+    assert_eq!(
+        phase(&harness),
+        Some(Phase::Escalated(EscalationReason::CommandRetries))
+    );
+    let kinds: Vec<WriteKind> = harness
+        .github
+        .calls()
+        .iter()
+        .map(|call| call.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            WriteKind::Question,
+            WriteKind::Question,
+            WriteKind::Question,
+            WriteKind::Notice
+        ]
+    );
+    assert_eq!(harness.github.posted(), 1, "the notice only");
+}
+
+#[test]
+fn a_run_without_a_repository_or_an_issue_fails_its_writes_clearly() {
+    for (missing, expected) in [
+        ("repository", "names no repository"),
+        ("issue", "names no issue"),
+    ] {
+        // Arrange
+        let harness = clarifying_harness();
+        let mut intent = intent();
+        if missing == "repository" {
+            intent.repository = None;
+        } else {
+            intent.issue = None;
+        }
+        harness.start_with(intent, writing());
+
+        // Act
+        let reports = harness.run_to_rest();
+
+        // Assert: the question and the notice fail before the GitHub port, and the run stops.
+        let failures: Vec<_> = reports
+            .iter()
+            .flat_map(|report| report.failures.iter())
+            .collect();
+        assert_eq!(failures.len(), 6, "{missing}: three attempts of each write");
+        assert!(
+            failures.iter().all(
+                |failure| failure.message.contains(expected) && failure.message.contains("#20")
+            ),
+            "{failures:?}"
+        );
+        assert!(harness.github.calls().is_empty(), "{missing}");
+        assert_eq!(
+            phase(&harness),
+            Some(Phase::Escalated(EscalationReason::CommandRetries))
+        );
+        let snapshot = harness.snapshot();
+        assert!(snapshot.dispatches.is_empty(), "nothing should wait");
+        assert!(snapshot.schedule.is_empty(), "no row should be left");
+    }
+}
+
+#[test]
+fn the_commit_and_the_pull_request_fail_with_an_error_that_names_issue_7() {
+    // Arrange
+    let harness = Harness::new(ReplayClient::new(happy_replies()), confident_decider());
+    harness.start(writing());
+
+    // Act
+    let reports = harness.run_to_rest();
+
+    // Assert: the push fails before any GitHub call, until its retries run out, and the notice
+    // of the escalation is posted.
     let failures: Vec<_> = reports
         .iter()
         .flat_map(|report| report.failures.iter())
         .collect();
     assert_eq!(
         failures.len(),
-        6,
-        "three attempts of the question, three of the notice"
+        3,
+        "three attempts of the push: {failures:?}"
     );
     assert!(
-        failures
-            .iter()
-            .all(|failure| failure.message.starts_with(crate::github::WRITES_OFF)),
+        failures.iter().all(|failure| {
+            failure
+                .message
+                .starts_with("the PushToFork write is not built yet")
+                && failure.message.contains("issue #7")
+        }),
         "{failures:?}"
     );
-    let snapshot = harness.snapshot();
     assert_eq!(
-        snapshot.run.as_ref().map(krixis_core::run::Run::phase),
+        phase(&harness),
         Some(Phase::Escalated(EscalationReason::CommandRetries))
     );
-    assert!(snapshot.dispatches.is_empty(), "nothing should wait");
-    assert!(snapshot.schedule.is_empty(), "no row should be left");
-    let last = snapshot
-        .context
-        .and_then(|context| context.last_error)
-        .expect("the last failure should be stored");
+    let calls = harness.github.calls();
+    assert_eq!(calls.len(), 1, "the notice only: {calls:?}");
+    assert_eq!(calls[0].kind, WriteKind::Notice);
     assert!(
-        last.message.contains("#14") && last.message.contains("#7"),
-        "{last:?}"
+        calls[0]
+            .body
+            .as_deref()
+            .is_some_and(|body| body.contains("a step failed on every retry")),
+        "{calls:?}"
     );
 }
 
@@ -75,15 +294,12 @@ fn with_github_writes_off_the_question_is_stored_and_the_run_closes() {
 
     // Assert
     assert_eq!(
-        harness
-            .snapshot()
-            .run
-            .as_ref()
-            .map(krixis_core::run::Run::phase),
+        phase(&harness),
         Some(Phase::Closed(CloseReason::QuestionStored))
     );
     let question = harness
         .artifacts
         .json("runs/krixis-loop-test/questions/1.json");
     assert_eq!(question["decision"], 1);
+    assert!(harness.github.calls().is_empty(), "no GitHub write");
 }

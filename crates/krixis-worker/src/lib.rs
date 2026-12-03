@@ -18,10 +18,13 @@
 //! will. Every other request gets a 404.
 //!
 //! [`github`] is the GitHub port of the run: the client of the factory's GitHub App, with its JWT
-//! signed by Web Crypto (issue #15). Issue #14 wires it into the loop.
+//! signed by Web Crypto (issue #15), behind the check point of issue #14. The daily write cap of
+//! each managed repository lives in a Durable Object of its own, `WriteCapObject` (see `cap.rs`):
+//! the run's Durable Object reaches it through the `WRITE_CAP` binding.
 //!
 //! Target: Wasm (`wasm32-unknown-unknown`).
 
+mod cap;
 pub mod github;
 mod ports;
 mod run;

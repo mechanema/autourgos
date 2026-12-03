@@ -29,7 +29,8 @@
 //! # No GitHub write, no network call of the runner
 //!
 //! The configuration must set `github_writes` to `false` ([`LocalError::GitHubWrites`]): the state
-//! machine then never sends `WriteGitHub`, and the loop fails one closed anyway. The model replies
+//! machine then never sends `WriteGitHub`, and the GitHub port of the loop is
+//! [`NoGitHub`](krixis_orchestrator::github::NoGitHub), which fails any write before a request. The model replies
 //! are read from a file, the decider is the mock, and the sandbox agent is reached in process,
 //! with no socket. The runner reads no credential and makes no network call.
 //!

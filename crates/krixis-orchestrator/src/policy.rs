@@ -193,6 +193,8 @@ mod tests {
             allowed_paths: allowed.iter().map(|path| (*path).to_owned()).collect(),
             forbidden_paths: forbidden.iter().map(|path| (*path).to_owned()).collect(),
             overrides: Vec::new(),
+            repository: None,
+            issue: None,
         }
     }
 
