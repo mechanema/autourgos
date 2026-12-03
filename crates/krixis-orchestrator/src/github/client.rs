@@ -2,6 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The one GitHub client of the control plane: every write goes through [`GitHubClient::write`].
+//!
+//! # Comments
+//!
+//! The question and the notice are issue comments (issue #14). Each one ends with the hidden
+//! marker of its command ([`marker`](super::marker)), and the client looks for that marker on the
+//! issue before it posts, so that a retry finds the comment of an earlier attempt instead of
+//! posting it twice.
+//!
+//! Checked against the REST API description of GitHub, version 2026-03-10, on 2026-12-03:
+//! `GET /repos/{owner}/{repo}/issues/{issue_number}/comments` takes `per_page` (at most 100) and
+//! `page`, and lists the comments in ascending order of their id; `POST` on the same path takes a
+//! `body` and answers 201 with the comment. A comment on a pull request goes through the same
+//! path: every pull request is an issue.
 
 use alloc::format;
 use alloc::string::String;
@@ -16,7 +29,7 @@ use super::guard::{GuardedWrite, WriteGuard, WriteKind};
 use super::http::{GitHubHttp, Method};
 use super::jwt::{Signer, app_jwt};
 use super::repository::{Repository, check_branch};
-use super::route::{Route, check_fork};
+use super::route::{Route, check_fork, marker, scan_comments};
 use super::rules::{approval_rulesets, cannot_bypass};
 use super::settings::GitHubSettings;
 use super::token::{InstallationToken, TokenRequest, token_from_reply};
@@ -25,6 +38,11 @@ use crate::gateway::HttpReply;
 
 /// How many bytes of an error reply an error keeps.
 const PREVIEW_LIMIT: usize = 512;
+/// The comments of one page of the lookup of a marker: the most that GitHub returns.
+const COMMENTS_PER_PAGE: usize = 100;
+/// The pages of comments that the lookup of a marker reads, at most: 1,000 comments. A longer
+/// issue fails the write instead of posting a comment that might be there already.
+pub const MAX_COMMENT_PAGES: u32 = 10;
 
 /// One write that the run asks for.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +60,25 @@ pub struct WriteRequest<'a> {
     /// The branch of the managed repository that the pull request targets, for
     /// [`GitHubWrite::OpenPullRequest`].
     pub base: Option<&'a str>,
+    /// The comment of [`GitHubWrite::Question`] and [`GitHubWrite::Notice`]: the issue it goes
+    /// on, and its text.
+    pub comment: Option<IssueComment<'a>>,
+}
+
+/// A comment on an issue of the managed repository. The client adds the marker of the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssueComment<'a> {
+    /// The number of the issue, from the intent of the run (issue #20).
+    pub issue: u64,
+    /// The text of the comment, in Markdown. The loop writes it from fixed text: never model
+    /// output.
+    pub body: &'a str,
+}
+
+/// The body of `POST /repos/{owner}/{repo}/issues/{issue_number}/comments`.
+#[derive(serde::Serialize)]
+struct NewComment {
+    body: String,
 }
 
 /// What a write did. A retry of a write that already happened finds it instead of writing it
@@ -59,7 +96,7 @@ pub enum Written {
 ///
 /// - `H` sends the HTTP requests: `worker::Fetch` in the Worker.
 /// - `K` signs the App JWT with the private key of the App: Web Crypto in the Worker.
-/// - `G` is the check point of every write: [`NoWritesYet`](super::NoWritesYet) until issue #14.
+/// - `G` is the check point of every write: [`ManagedGuard`](super::ManagedGuard) in the Worker.
 pub struct GitHubClient<H, K, G> {
     http: H,
     signer: K,
@@ -97,15 +134,15 @@ impl<H: GitHubHttp, K: Signer, G: WriteGuard> GitHubClient<H, K, G> {
     /// Makes one write, at `now`.
     ///
     /// In order: route the write, which fixes the one repository and the permissions of its token
-    /// ([`Route`]); pass the check point, before any HTTP request; mint the token; check the fork
-    /// before a push, and the rulesets of the base branch before a pull request; then write. The
-    /// writes themselves are not built: issue #7 builds the commit and the pull request, issue
-    /// #14 the comments. Until then the check point denies every write.
+    /// ([`Route`]); check what needs no request, such as the base branch or the issue of a
+    /// comment; pass the check point, before any HTTP request; mint the token; check the fork
+    /// before a push, and the rulesets of the base branch before a pull request; write; and
+    /// revoke the token, whatever happened. The comments are built; issue #7 builds the commit
+    /// and the pull request, which fail with [`GitHubError::NotBuilt`] after their checks.
     ///
     /// # Errors
     ///
-    /// Returns a [`GitHubError`]: [`GitHubError::Denied`] from the check point, whose message
-    /// names issues #14 and #7 until they are built.
+    /// Returns a [`GitHubError`]: [`GitHubError::Denied`] from the check point.
     pub async fn write(
         &self,
         request: &WriteRequest<'_>,
@@ -119,6 +156,12 @@ impl<H: GitHubHttp, K: Signer, G: WriteGuard> GitHubClient<H, K, G> {
         if let Some(base) = base {
             check_branch(base).map_err(|error| GitHubError::Route(error.into()))?;
         }
+        // Everything the client can check alone is checked before the check point: it takes a
+        // slot of the daily write cap.
+        let comment = match route.kind {
+            WriteKind::Question | WriteKind::Notice => Some(check_comment(route.kind, request)?),
+            WriteKind::PushToFork | WriteKind::OpenPullRequest => None,
+        };
         self.guard
             .authorize(&GuardedWrite {
                 run_id: request.run_id,
@@ -126,23 +169,109 @@ impl<H: GitHubHttp, K: Signer, G: WriteGuard> GitHubClient<H, K, G> {
                 kind: route.kind,
                 managed: &route.managed,
                 target: &route.target,
+                now,
             })
             .await?;
         let token = self.token(&route, now).await?;
-        let checked = match (route.kind, base) {
-            (WriteKind::PushToFork, _) => self.check_fork(&token, &route.managed, now).await,
-            (WriteKind::OpenPullRequest, Some(base)) => {
-                self.require_human_approval(&token, base, now).await
+        let written = match (comment, base) {
+            (Some(comment), _) => {
+                let marker = marker(request.run_id, request.key);
+                self.comment(&token, &comment, &marker, now).await
             }
-            _ => Ok(()),
+            // The commit and the pull request go here (issue #7), after their checks.
+            (None, _) if route.kind == WriteKind::PushToFork => self
+                .check_fork(&token, &route.managed, now)
+                .await
+                .and(Err(GitHubError::NotBuilt { kind: route.kind })),
+            (None, Some(base)) => self
+                .require_human_approval(&token, base, now)
+                .await
+                .and(Err(GitHubError::NotBuilt { kind: route.kind })),
+            (None, None) => Err(GitHubError::MissingBase),
         };
-        // The write itself goes here: issue #7 for `PushToFork` and `OpenPullRequest`, issue #14
-        // for `Question` and `Notice`.
-        let error = checked
-            .err()
-            .unwrap_or(GitHubError::NotBuilt { kind: route.kind });
         self.revoke(&token).await;
-        Err(error)
+        written
+    }
+
+    /// Posts `comment` on its issue with `marker` at its end, unless a comment of the issue holds
+    /// the marker already: then an earlier attempt of the command posted it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GitHubError`] when the token is not usable, a request fails, or the issue has
+    /// too many comments to look for the marker.
+    async fn comment(
+        &self,
+        token: &InstallationToken,
+        comment: &IssueComment<'_>,
+        marker: &str,
+        now: Timestamp,
+    ) -> Result<Written, GitHubError> {
+        let authorization = usable(token, now)?;
+        let path = format!(
+            "{}/issues/{}/comments",
+            token.repository().api_path(),
+            comment.issue
+        );
+        let what = "the comments of the issue";
+        for page in 1..=MAX_COMMENT_PAGES {
+            let reply = self
+                .send(
+                    Method::Get,
+                    &format!("{path}?per_page={COMMENTS_PER_PAGE}&page={page}"),
+                    &authorization,
+                    None,
+                    what,
+                )
+                .await?;
+            let reply = expect_status(reply, 200, what)?;
+            let (found, count) =
+                scan_comments(&reply.body, marker).map_err(|error| GitHubError::Decode {
+                    what,
+                    detail: error.to_string(),
+                })?;
+            if let Some(id) = found {
+                tracing::info!(
+                    repository = %token.repository(),
+                    issue = comment.issue,
+                    comment = id,
+                    "a retry found the comment of an earlier attempt"
+                );
+                return Ok(Written::Found);
+            }
+            if count < COMMENTS_PER_PAGE {
+                return self
+                    .post_comment(&authorization, &path, comment, marker)
+                    .await;
+            }
+        }
+        Err(GitHubError::TooManyComments {
+            repository: token.repository().clone(),
+            issue: comment.issue,
+        })
+    }
+
+    /// Posts `comment`, with `marker` at its end, on the comments `path` of its issue.
+    async fn post_comment(
+        &self,
+        authorization: &str,
+        path: &str,
+        comment: &IssueComment<'_>,
+        marker: &str,
+    ) -> Result<Written, GitHubError> {
+        let what = "the comment";
+        let body = serde_json::to_vec(&NewComment {
+            body: format!("{}\n\n{marker}", comment.body),
+        })
+        .map_err(|error| GitHubError::Encode {
+            what,
+            detail: error.to_string(),
+        })?;
+        let reply = self
+            .send(Method::Post, path, authorization, Some(body), what)
+            .await?;
+        expect_status(reply, 201, what)?;
+        Ok(Written::Created)
     }
 
     /// An installation token for `route`: the one repository it reaches, and its permissions.
@@ -357,6 +486,17 @@ fn usable(token: &InstallationToken, now: Timestamp) -> Result<String, GitHubErr
         Err(GitHubError::Expired {
             repository: token.repository().clone(),
         })
+    }
+}
+
+/// The comment of a `Question` or a `Notice`, checked: an issue number, and a text.
+fn check_comment<'a>(
+    kind: WriteKind,
+    request: &WriteRequest<'a>,
+) -> Result<IssueComment<'a>, GitHubError> {
+    match request.comment {
+        Some(comment) if comment.issue > 0 && !comment.body.trim().is_empty() => Ok(comment),
+        _ => Err(GitHubError::MissingComment { kind }),
     }
 }
 

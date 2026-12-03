@@ -5,7 +5,7 @@
 //!
 //! The run's Durable Object (ADR-0001) and the local runner (issue #23) share this loop. It holds no
 //! I/O of its own: each side brings the ports of [`Ports`] — storage, model client, sandbox, decider,
-//! artifact store and clock — and the crate depends on no `worker` crate.
+//! artifact store, clock and GitHub — and the crate depends on no `worker` crate.
 //!
 //! # The loop
 //!
@@ -70,12 +70,19 @@
 //! configuration fixed in its image, on the lines that the patch adds. The scan and the final diff
 //! gate read the same bytes, which the pull request will carry.
 //!
+//! # GitHub writes
+//!
+//! `WriteGitHub` posts the question and the notice on the issue of the run through
+//! [`Ports::github`], behind the check point of issue #14: `managed_repositories` and the daily
+//! write cap of [`Settings::github`]. Each comment is fixed text with the hidden marker of its
+//! command, so a retry finds the comment of an earlier attempt. The repository and the issue of
+//! the run come from its intent, which the queue consumer fills (issue #20): a run without them
+//! fails its writes with a clear error.
+//!
 //! # What is not built yet
 //!
-//! - `WriteGitHub` fails with `CommandFailed` and [`github::WRITES_OFF`]: the GitHub client of
-//!   [`github`] (issue #15) mints the tokens, but the check point of every write waits for issue
-//!   #14, and the commit through the Git Data API for issue #7. The client is not a port of the loop
-//!   yet: the intent carries no repository (issue #20).
+//! - The commit to the fork and the pull request (issue #7): `WriteGitHub` fails them with
+//!   `CommandFailed` and an error that names issue #7, before any GitHub call.
 //! - The context strategy of issue #22: tool outputs are cut at [`Settings::output_limit`].
 //!
 //! Target: Wasm (`wasm32-unknown-unknown`) and native.
@@ -84,6 +91,7 @@
 
 extern crate alloc;
 
+mod comments;
 mod context;
 mod error;
 mod execute;
@@ -103,11 +111,14 @@ mod tests;
 
 pub use context::{CommandError, Finding, RunContext, SandboxBaseline};
 pub use error::LoopError;
-pub use intent::{Intent, IntentOverride};
+pub use intent::{Intent, IntentIssue, IntentOverride, IntentRepository};
 pub use orchestrator::{Orchestrator, Ports, Report};
 pub use policy::{Checked, RunPolicy};
 pub use ports::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxError, Stored};
-pub use settings::{HardGateCommands, Rubrics, SandboxSettings, Settings};
+pub use settings::{
+    DEFAULT_DAILY_WRITE_CAP, GitHubWriteSettings, HardGateCommands, Rubrics, SandboxSettings,
+    Settings,
+};
 pub use store::{
     Attempt, Commit, Dispatch, MemoryStore, Row, RunStore, ScheduleChange, Slot, Snapshot, Started,
     StoreError, agent_name,

@@ -207,16 +207,30 @@ struct Comment {
 ///
 /// Returns the serde error when the page is not a list of comments.
 pub fn find_marker(comments: &[u8], marker: &str) -> Result<Option<u64>, serde_json::Error> {
+    scan_comments(comments, marker).map(|(found, _)| found)
+}
+
+/// The id of the comment of `comments`, a page of the comments of an issue, that holds `marker`,
+/// and how many comments the page holds: a page shorter than asked for is the last one.
+///
+/// # Errors
+///
+/// Returns the serde error when the page is not a list of comments.
+pub(super) fn scan_comments(
+    comments: &[u8],
+    marker: &str,
+) -> Result<(Option<u64>, usize), serde_json::Error> {
     let comments: Vec<Comment> = serde_json::from_slice(comments)?;
-    Ok(comments
-        .into_iter()
+    let found = comments
+        .iter()
         .find(|comment| {
             comment
                 .body
                 .as_deref()
                 .is_some_and(|body| body.contains(marker))
         })
-        .map(|comment| comment.id))
+        .map(|comment| comment.id);
+    Ok((found, comments.len()))
 }
 
 /// The body of a validation error.

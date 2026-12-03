@@ -3,13 +3,13 @@
 
 //! The ports of the tests, and the builders of a run.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use core::cell::{Cell, RefCell};
 
 use krixis_agent::{MessagesResponse, ModelClient, ModelSettings, OutputLimit, PriceTable};
 use krixis_core::decision::{Answer, QuestionKind, RubricVersion};
 use krixis_core::gate::Gate;
-use krixis_core::id::{EventId, Login, RunId};
+use krixis_core::id::{CommandId, EventId, Login, RunId};
 use krixis_core::run::{KillSwitch, Limits, Retries, RunConfig, Start};
 use krixis_core::units::{Cost, DurationMs, Timestamp};
 use krixis_decider::{
@@ -24,10 +24,13 @@ use krixis_sandbox_agent::protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::intent::Intent;
+use crate::github::{
+    GitHubError, GitHubWriter, WriteDenied, WriteKind, WriteRequest as GitHubRequest, Written,
+};
+use crate::intent::{Intent, IntentIssue, IntentRepository};
 use crate::orchestrator::{Orchestrator, Ports, Report};
 use crate::ports::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxError, Stored};
-use crate::settings::{HardGateCommands, Rubrics, SandboxSettings, Settings};
+use crate::settings::{GitHubWriteSettings, HardGateCommands, Rubrics, SandboxSettings, Settings};
 use crate::store::{Commit, MemoryStore, RunStore, Snapshot, StoreError};
 
 /// The time of the first event of each test.
@@ -379,6 +382,72 @@ impl Decider for DownDecider {
     }
 }
 
+/// One write that the GitHub port of the tests received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitHubCall {
+    /// The idempotency key of the command.
+    pub(crate) key: CommandId,
+    /// The kind of write.
+    pub(crate) kind: WriteKind,
+    /// The managed repository of the run.
+    pub(crate) managed: String,
+    /// The issue of the comment.
+    pub(crate) issue: Option<u64>,
+    /// The text of the comment.
+    pub(crate) body: Option<String>,
+}
+
+/// The GitHub port of the tests: it records each write, and posts a comment once per idempotency
+/// key, as the client does with the marker of the command. The denials queued first answer the
+/// first writes.
+#[derive(Debug, Default)]
+pub(crate) struct TestGitHub {
+    calls: RefCell<Vec<GitHubCall>>,
+    posted: RefCell<BTreeSet<CommandId>>,
+    denials: RefCell<VecDeque<String>>,
+}
+
+impl TestGitHub {
+    /// The writes received so far.
+    pub(crate) fn calls(&self) -> Vec<GitHubCall> {
+        self.calls.borrow().clone()
+    }
+
+    /// The comments posted: one per idempotency key.
+    pub(crate) fn posted(&self) -> usize {
+        self.posted.borrow().len()
+    }
+
+    /// Denies the next write with `reason`, as the check point does.
+    pub(crate) fn deny_next(&self, reason: &str) {
+        self.denials.borrow_mut().push_back(reason.to_owned());
+    }
+}
+
+impl GitHubWriter for TestGitHub {
+    async fn write(
+        &self,
+        request: &GitHubRequest<'_>,
+        _now: Timestamp,
+    ) -> Result<Written, GitHubError> {
+        self.calls.borrow_mut().push(GitHubCall {
+            key: request.key,
+            kind: WriteKind::from(request.write),
+            managed: request.managed.full_name(),
+            issue: request.comment.map(|comment| comment.issue),
+            body: request.comment.map(|comment| comment.body.to_owned()),
+        });
+        if let Some(reason) = self.denials.borrow_mut().pop_front() {
+            return Err(GitHubError::Denied(WriteDenied(reason)));
+        }
+        if self.posted.borrow_mut().insert(request.key) {
+            Ok(Written::Created)
+        } else {
+            Ok(Written::Found)
+        }
+    }
+}
+
 /// A run with its ports.
 pub(crate) struct Harness<M, D> {
     pub(crate) store: FlakyStore,
@@ -387,6 +456,7 @@ pub(crate) struct Harness<M, D> {
     pub(crate) decider: D,
     pub(crate) artifacts: TestArtifacts,
     pub(crate) clock: TestClock,
+    pub(crate) github: TestGitHub,
     pub(crate) settings: Settings,
 }
 
@@ -402,6 +472,7 @@ impl<M: ModelClient, D: Decider> Harness<M, D> {
                 now: Cell::new(T0),
                 tick: Cell::new(DurationMs::ZERO),
             },
+            github: TestGitHub::default(),
             settings: settings(),
         }
     }
@@ -410,7 +481,7 @@ impl<M: ModelClient, D: Decider> Harness<M, D> {
     /// it reads everything from the storage.
     pub(crate) fn orchestrator(
         &self,
-    ) -> Orchestrator<'_, FlakyStore, M, TestSandbox, D, TestArtifacts, TestClock> {
+    ) -> Orchestrator<'_, FlakyStore, M, TestSandbox, D, TestArtifacts, TestClock, TestGitHub> {
         Orchestrator::new(
             Ports {
                 store: &self.store,
@@ -419,6 +490,7 @@ impl<M: ModelClient, D: Decider> Harness<M, D> {
                 decider: &self.decider,
                 artifacts: &self.artifacts,
                 clock: &self.clock,
+                github: &self.github,
             },
             &self.settings,
         )
@@ -426,9 +498,14 @@ impl<M: ModelClient, D: Decider> Harness<M, D> {
 
     /// Starts the run with `config`.
     pub(crate) fn start(&self, config: RunConfig) -> Report {
+        self.start_with(intent(), config)
+    }
+
+    /// Starts the run of `intent` with `config`.
+    pub(crate) fn start_with(&self, intent: Intent, config: RunConfig) -> Report {
         pollster::block_on(self.orchestrator().start(
             EventId::new("delivery-1"),
-            intent(),
+            intent,
             run_start(config),
             KillSwitch::Off,
         ))
@@ -510,6 +587,7 @@ pub(crate) fn settings() -> Settings {
         calibrations: Calibrations::new(),
         max_commands_per_wake: 100,
         max_wake_ms: 5 * 60 * 1_000,
+        github: GitHubWriteSettings::default(),
     }
 }
 
@@ -526,6 +604,11 @@ pub(crate) fn intent() -> Intent {
         allowed_paths: vec!["src/**".to_owned(), "tests/**".to_owned()],
         forbidden_paths: Vec::new(),
         overrides: Vec::new(),
+        repository: Some(IntentRepository {
+            owner: "mechanema".to_owned(),
+            name: "krixis".to_owned(),
+        }),
+        issue: Some(IntentIssue { number: 14 }),
     }
 }
 

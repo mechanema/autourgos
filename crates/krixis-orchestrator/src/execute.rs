@@ -18,8 +18,8 @@ use krixis_core::gate::{
 };
 use krixis_core::id::{CommandId, PatchHash, RunId, ToolCallId};
 use krixis_core::run::{
-    ActivePhase, Agent, AgentStep, Artifact, Command, DeciderRequest, Event, PatchInfo, Phase,
-    SandboxReply, SandboxRequest,
+    ActivePhase, Agent, AgentStep, Artifact, Command, DeciderRequest, Event, GitHubWrite,
+    PatchInfo, Phase, SandboxReply, SandboxRequest,
 };
 use krixis_core::units::Cost;
 use krixis_decider::{Context as Material, Decider};
@@ -31,9 +31,11 @@ use krixis_sandbox_agent::protocol::{
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::comments;
 use crate::context::{CommandError, Finding, RunContext, SandboxBaseline};
 use crate::error::LoopError;
 use crate::final_diff::final_diff;
+use crate::github::{GitHubWriter, IssueComment, NOT_BUILT, WriteRequest as GitHubRequest};
 use crate::layout;
 use crate::orchestrator::{Orchestrator, Outcome, Staged};
 use crate::policy::RunPolicy;
@@ -63,7 +65,7 @@ struct QuestionArtifact<'a> {
     question: String,
 }
 
-impl<S, M, X, D, A, C> Orchestrator<'_, S, M, X, D, A, C>
+impl<S, M, X, D, A, C, G> Orchestrator<'_, S, M, X, D, A, C, G>
 where
     S: RunStore,
     M: ModelClient,
@@ -71,6 +73,7 @@ where
     D: Decider,
     A: ArtifactStore,
     C: Clock,
+    G: GitHubWriter,
 {
     /// Settles an attempt that started before this wake.
     pub(crate) async fn resume(&self, dispatch: &Dispatch, snapshot: &Snapshot) -> Outcome {
@@ -127,12 +130,9 @@ where
             Command::WriteArtifact { artifact, .. } => {
                 self.write_artifact(dispatch, *artifact, snapshot).await
             }
-            Command::WriteGitHub { write, .. } => self.failed(
-                dispatch,
-                snapshot,
-                None,
-                format!("{}: {write:?} did not run", crate::github::WRITES_OFF),
-            ),
+            Command::WriteGitHub { id, write } => {
+                self.write_github(dispatch, *id, write, snapshot).await
+            }
             Command::SetTimer { .. }
             | Command::ClearTimer { .. }
             | Command::UpdateRunIndex { .. } => self.failed(
@@ -840,6 +840,79 @@ where
             stdout_limit: limits.stdout_limit,
             stderr_limit: limits.stderr_limit,
             wait_ms: limits.wait_ms,
+        }
+    }
+
+    // WriteGitHub.
+
+    /// Posts the question or the notice of the run on its issue, through the GitHub port and its
+    /// check point. A retry keeps the idempotency key `id`, so it finds the comment of an earlier
+    /// attempt instead of posting it twice.
+    ///
+    /// The commit and the pull request fail before any GitHub call, with an error that names issue
+    /// #7: they would only take a slot of the daily write cap and mint a token for nothing.
+    async fn write_github(
+        &self,
+        dispatch: &Dispatch,
+        id: CommandId,
+        write: &GitHubWrite,
+        snapshot: &Snapshot,
+    ) -> Outcome {
+        let body = match (write, &snapshot.run) {
+            (GitHubWrite::PushToFork | GitHubWrite::OpenPullRequest { .. }, _) => {
+                let message = format!("the {write:?} write is not built yet: {NOT_BUILT}");
+                return self.failed(dispatch, snapshot, None, message);
+            }
+            (_, None) => {
+                return self.failed(dispatch, snapshot, None, "the run has no state".to_owned());
+            }
+            (GitHubWrite::Question, Some(run)) => comments::question(run.run_id()),
+            (GitHubWrite::Notice { phase }, Some(run)) => comments::notice(run.run_id(), *phase),
+        };
+        let Some(context) = &snapshot.context else {
+            return self.failed(
+                dispatch,
+                snapshot,
+                None,
+                "the run has no context".to_owned(),
+            );
+        };
+        let intent = &context.intent;
+        let managed = match intent.managed_repository() {
+            Ok(managed) => managed,
+            Err(message) => return self.failed(dispatch, snapshot, None, message),
+        };
+        let Some(issue) = intent.issue.map(|issue| issue.number) else {
+            let message = "the intent of the run names no issue: the queue consumer (issue #20) \
+                           fills `issue`"
+                .to_owned();
+            return self.failed(dispatch, snapshot, None, message);
+        };
+        let request = GitHubRequest {
+            run_id: &intent.run_id,
+            key: id,
+            write,
+            managed: &managed,
+            base: None,
+            comment: Some(IssueComment { issue, body: &body }),
+        };
+        match self
+            .ports
+            .github
+            .write(&request, self.ports.clock.now())
+            .await
+        {
+            Ok(written) => {
+                tracing::info!(attempt = %dispatch.attempt, ?written, "a GitHub comment is written");
+                Outcome::Done {
+                    event: Event::WriteDone {
+                        command: dispatch.attempt.command,
+                    },
+                    staged: Staged::default(),
+                    error: None,
+                }
+            }
+            Err(error) => self.failed(dispatch, snapshot, None, error.to_string()),
         }
     }
 

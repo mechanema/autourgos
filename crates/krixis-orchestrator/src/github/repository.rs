@@ -103,6 +103,14 @@ impl Repository {
         format!("{}/{}", self.owner, self.name)
     }
 
+    /// `owner/name` in lowercase: one name for the repository, whatever the case it is written
+    /// in. The daily write cap names its ledger with it (issue #14). Owners and names are ASCII,
+    /// so lowercasing ASCII is enough.
+    #[must_use]
+    pub fn normalized(&self) -> String {
+        self.full_name().to_ascii_lowercase()
+    }
+
     /// Whether `other` is the same repository, ignoring case as GitHub does.
     #[must_use]
     pub fn same_as(&self, other: &Self) -> bool {
@@ -213,6 +221,8 @@ mod tests {
         let upper = Repository::parse("Mechanema/Krixis").expect("valid");
 
         assert!(lower.same_as(&upper));
+        assert_eq!(upper.normalized(), "mechanema/krixis");
+        assert_eq!(upper.normalized(), lower.normalized());
         assert!(lower.is_named("MECHANEMA/KRIXIS"));
         assert!(!lower.is_named("mechanema/krixis-fork"));
         assert!(!lower.is_named("mechanema"));

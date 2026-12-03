@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The GitHub client of the control plane: the factory's GitHub App, its installation tokens, its
-//! fork, and the single check point of every write (issue #15).
+//! fork (issue #15), and the single check point of every write with its daily write cap (issue
+//! #14).
 //!
 //! The factory acts as an outside contributor. It commits to a fork that it owns, and opens each
 //! pull request from that fork on the managed repository. It never pushes to a managed repository:
@@ -26,8 +27,20 @@
 //! # The check point
 //!
 //! Every write goes through [`GitHubClient::write`], and passes [`WriteGuard::authorize`] after its
-//! routing and before any HTTP request. Issue #14 fills it with the `managed_repositories` check
-//! and the daily write cap; until then [`NoWritesYet`] denies every write with [`WRITES_OFF`].
+//! routing and before any HTTP request. [`ManagedGuard`] is the check point of issue #14: the
+//! managed repository and the target against `managed_repositories`, ignoring case, and a slot of
+//! the daily write cap of the managed repository ([`WriteCap`]). [`NoWritesYet`] denies every
+//! write, for a host that has no GitHub writes.
+//!
+//! # The writes
+//!
+//! - The question and the notice are issue comments, each with the hidden marker of its command:
+//!   a retry finds the comment of an earlier attempt instead of posting it twice.
+//! - The commit to the fork and the pull request fail with [`GitHubError::NotBuilt`] after their
+//!   checks: issue #7 builds them. The loop fails them before the client, so that they take no slot
+//!   of the cap.
+//! - [`GitHubWriter`] is the port of the loop: the client, or [`NoGitHub`] for a host without an
+//!   App.
 //!
 //! # Facts
 //!
@@ -47,6 +60,7 @@
 //!   destination account: the operator creates the fork instead, and the client checks it
 //!   ([`check_fork`]).
 
+mod cap;
 mod client;
 mod guard;
 mod http;
@@ -57,11 +71,18 @@ mod route;
 mod rules;
 mod settings;
 pub mod token;
+mod writer;
 
 use alloc::string::String;
 
-pub use client::{GitHubClient, WriteRequest, Written};
-pub use guard::{GuardedWrite, NoWritesYet, WRITES_OFF, WriteDenied, WriteGuard, WriteKind};
+pub use cap::{
+    CapError, MemoryCap, RETENTION_DAYS, Reservation, Reserved, UtcDay, WriteCap, WriteKey, decide,
+};
+pub use client::{GitHubClient, IssueComment, MAX_COMMENT_PAGES, WriteRequest, Written};
+pub use guard::{
+    CAP_REACHED_ALERT, GuardedWrite, ManagedGuard, NoWritesYet, WRITES_OFF, WriteDenied,
+    WriteGuard, WriteKind,
+};
 pub use http::{GitHubHttp, Method};
 pub use repository::{Repository, RepositoryError};
 pub use route::{
@@ -71,6 +92,7 @@ pub use route::{
 pub use rules::{approval_rulesets, cannot_bypass};
 pub use settings::{GitHubSettings, SettingsError};
 pub use token::{Access, InstallationToken, Permissions};
+pub use writer::{GitHubWriter, NO_GITHUB, NoGitHub};
 
 use crate::gateway::HttpError;
 use jwt::SignError;
@@ -176,23 +198,38 @@ pub enum GitHubError {
         /// The base branch.
         base: String,
     },
+    /// A comment needs the number of its issue and a text.
+    #[error("the {kind:?} write needs the number of its issue and a text")]
+    MissingComment {
+        /// The kind of write.
+        kind: WriteKind,
+    },
+    /// The issue has more comments than the lookup of a marker reads: the comment is not posted,
+    /// since an earlier attempt may have posted it already.
+    #[error(
+        "issue #{issue} of {repository} has more comments than the client reads to find the \
+         comment of an earlier attempt: the comment is not posted"
+    )]
+    TooManyComments {
+        /// The repository of the issue.
+        repository: Repository,
+        /// The number of the issue.
+        issue: u64,
+    },
+    /// The host has no GitHub App, or cannot build its client.
+    #[error("the GitHub App is not configured: {0}")]
+    NotConfigured(String),
     /// The write passed every check, and is not built yet.
-    #[error("the {kind:?} write is not built yet: {}", built_by(*kind))]
+    #[error("the {kind:?} write is not built yet: {NOT_BUILT}")]
     NotBuilt {
         /// The kind of write.
         kind: WriteKind,
     },
 }
 
-/// The issue that builds a write.
-const fn built_by(kind: WriteKind) -> &'static str {
-    match kind {
-        WriteKind::PushToFork | WriteKind::OpenPullRequest => {
-            "issue #7 builds the commit through the Git Data API and the pull request"
-        }
-        WriteKind::Question | WriteKind::Notice => "issue #14 builds the comments",
-    }
-}
+/// Why the commit and the pull request fail.
+pub const NOT_BUILT: &str =
+    "issue #7 builds the commit through the Git Data API and the pull request";
 
 #[cfg(test)]
 mod tests;

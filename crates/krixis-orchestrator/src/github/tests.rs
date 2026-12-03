@@ -21,10 +21,12 @@ use similar_asserts::assert_eq;
 use super::jwt::{SignError, Signer};
 use super::token::tests::{TOKEN, reply as token_reply};
 use super::{
-    API_URL, GitHubClient, GitHubError, GitHubHttp, GitHubSettings, GuardedWrite, Method,
-    NoWritesYet, Repository, WRITES_OFF, WriteDenied, WriteGuard, WriteKind, WriteRequest,
+    API_URL, GitHubClient, GitHubError, GitHubHttp, GitHubSettings, GuardedWrite, IssueComment,
+    ManagedGuard, MemoryCap, Method, NoWritesYet, Repository, WRITES_OFF, WriteDenied, WriteGuard,
+    WriteKind, WriteRequest, Written,
 };
 use crate::gateway::{HttpError, HttpReply};
+use crate::settings::GitHubWriteSettings;
 
 /// 2026-12-03T00:00:00Z, in milliseconds.
 const NOW: Timestamp = Timestamp(1_796_256_000_000);
@@ -47,14 +49,77 @@ impl Received {
     }
 }
 
-/// A fake GitHub: a reply per method and path, 404 for anything else.
+/// A fake GitHub: a reply per method and path, 404 for anything else. With
+/// [`FakeGitHub::with_comments`], it also keeps the comments of one issue: a `POST` adds one, and
+/// a `GET` reads them a page at a time, as GitHub does.
 #[derive(Debug, Default)]
 struct FakeGitHub {
     routes: Vec<(Method, String, HttpReply)>,
     received: RefCell<Vec<Received>>,
+    comments_path: Option<String>,
+    comments: RefCell<Vec<Value>>,
 }
 
 impl FakeGitHub {
+    /// Keeps the comments of the issue whose comments are at `path`, starting with `comments`.
+    fn with_comments(mut self, path: &str, comments: Vec<Value>) -> Self {
+        self.comments_path = Some(path.to_owned());
+        self.comments = RefCell::new(comments);
+        self
+    }
+
+    /// The bodies of the comments of the issue.
+    fn comment_bodies(&self) -> Vec<String> {
+        self.comments
+            .borrow()
+            .iter()
+            .filter_map(|comment| comment["body"].as_str().map(ToOwned::to_owned))
+            .collect()
+    }
+
+    /// The reply to a request on the comments of the issue, if `path` is theirs.
+    fn on_comments(&self, method: Method, path: &str, body: Option<&Value>) -> Option<HttpReply> {
+        let base = self.comments_path.as_deref()?;
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        if route != base {
+            return None;
+        }
+        let reply = |status, body: &Value| HttpReply {
+            status,
+            body: body.to_string().into_bytes(),
+        };
+        match method {
+            Method::Get => {
+                let parameter = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                        .and_then(|value| value.parse::<usize>().ok())
+                };
+                let per_page = parameter("per_page").unwrap_or(30);
+                let page = parameter("page").unwrap_or(1);
+                let comments = self.comments.borrow();
+                let slice: Vec<Value> = comments
+                    .iter()
+                    .skip((page - 1) * per_page)
+                    .take(per_page)
+                    .cloned()
+                    .collect();
+                Some(reply(200, &Value::Array(slice)))
+            }
+            Method::Post => {
+                let mut comments = self.comments.borrow_mut();
+                let comment = json!({
+                    "id": 1_000 + comments.len(),
+                    "body": body.and_then(|body| body["body"].as_str()),
+                });
+                comments.push(comment.clone());
+                Some(reply(201, &comment))
+            }
+            Method::Patch | Method::Delete => None,
+        }
+    }
+
     fn on(mut self, method: Method, path: &str, status: u16, body: &Value) -> Self {
         self.routes.push((
             method,
@@ -84,6 +149,8 @@ impl GitHubHttp for &FakeGitHub {
             .strip_prefix(API_URL)
             .ok_or_else(|| HttpError(format!("not the GitHub API: {url}")))?
             .to_owned();
+        let body: Option<Value> =
+            body.map(|body| serde_json::from_slice(&body).expect("JSON bodies only"));
         self.received.borrow_mut().push(Received {
             method,
             path: path.clone(),
@@ -91,8 +158,11 @@ impl GitHubHttp for &FakeGitHub {
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
-            body: body.map(|body| serde_json::from_slice(&body).expect("JSON bodies only")),
+            body: body.clone(),
         });
+        if let Some(reply) = self.on_comments(method, &path, body.as_ref()) {
+            return Ok(reply);
+        }
         Ok(self
             .routes
             .iter()
@@ -120,8 +190,8 @@ impl Signer for &FakeSigner {
     }
 }
 
-/// A check point that lets every write through, as #14 will for a managed repository under its
-/// cap: only the tests use it.
+/// A check point that lets every write through, as [`ManagedGuard`] does for a managed repository
+/// under its cap, and records what it saw.
 #[derive(Debug, Default)]
 struct AllowAll {
     seen: RefCell<Vec<(WriteKind, String, String, u64)>>,
@@ -162,19 +232,38 @@ fn writes() -> [GitHubWrite; 4] {
     ]
 }
 
+/// The issue of the run.
+const ISSUE: u64 = 14;
+/// The path of the comments of the issue of the run.
+const COMMENTS: &str = "/repos/mechanema/krixis/issues/14/comments";
+/// The text of the comment of the tests.
+const TEXT: &str = "Krixis needs a clarification.";
+
 fn write<G: WriteGuard>(
     client: &GitHubClient<&FakeGitHub, &FakeSigner, G>,
     write: &GitHubWrite,
-) -> Result<super::Written, GitHubError> {
+) -> Result<Written, GitHubError> {
+    write_with_key(client, write, CommandId(7))
+}
+
+fn write_with_key<G: WriteGuard>(
+    client: &GitHubClient<&FakeGitHub, &FakeSigner, G>,
+    write: &GitHubWrite,
+    key: CommandId,
+) -> Result<Written, GitHubError> {
     let managed = managed();
     let run_id = run_id();
     pollster::block_on(client.write(
         &WriteRequest {
             run_id: &run_id,
-            key: CommandId(7),
+            key,
             write,
             managed: &managed,
             base: Some("main"),
+            comment: Some(IssueComment {
+                issue: ISSUE,
+                body: TEXT,
+            }),
         },
         NOW,
     ))
@@ -246,7 +335,7 @@ fn github() -> FakeGitHub {
 }
 
 #[test]
-fn every_write_is_denied_before_any_request_until_issue_14() {
+fn a_host_without_writes_denies_every_write_before_any_request() {
     let github = github();
     let signer = FakeSigner::default();
     let client = GitHubClient::new(&github, &signer, NoWritesYet, settings());
@@ -258,15 +347,228 @@ fn every_write_is_denied_before_any_request_until_issue_14() {
             matches!(error, GitHubError::Denied(_)),
             "{kind:?}: {error:?}"
         );
-        let message = error.to_string();
-        assert_eq!(message, WRITES_OFF);
-        assert!(
-            message.contains("#14") && message.contains("#7"),
-            "{message}"
-        );
+        assert_eq!(error.to_string(), WRITES_OFF);
     }
     assert!(github.received().is_empty(), "no request reaches GitHub");
     assert_eq!(*signer.calls.borrow(), 0, "no JWT is signed");
+}
+
+/// The check point of issue #14 on `mechanema/krixis`, with a cap of `limit`.
+fn managed_guard(cap: &MemoryCap, limit: u32) -> ManagedGuard<&MemoryCap> {
+    ManagedGuard::new(
+        GitHubWriteSettings {
+            managed_repositories: vec![Repository::parse("Mechanema/Krixis").expect("valid")],
+            daily_write_cap: limit,
+        },
+        settings(),
+        cap,
+    )
+}
+
+#[test]
+fn a_write_that_the_check_point_denies_reaches_no_api() {
+    let github = github();
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let unmanaged = ManagedGuard::new(GitHubWriteSettings::default(), settings(), &cap);
+    let full = managed_guard(&cap, 0);
+
+    for guard in [&unmanaged, &full] {
+        let client = GitHubClient::new(&github, &signer, guard, settings());
+        for kind in writes() {
+            let error = write(&client, &kind).expect_err("denied");
+
+            assert!(
+                matches!(error, GitHubError::Denied(_)),
+                "{kind:?}: {error:?}"
+            );
+        }
+    }
+    assert!(github.received().is_empty(), "no request reaches GitHub");
+    assert_eq!(*signer.calls.borrow(), 0, "no JWT is signed");
+}
+
+/// A fake GitHub where the App can comment on the issue of the run, which holds `comments`.
+fn commenting(comments: Vec<Value>) -> FakeGitHub {
+    with_token(
+        FakeGitHub::default(),
+        "mechanema/krixis",
+        22,
+        &json!({"issues": "write", "metadata": "read"}),
+    )
+    .with_comments(COMMENTS, comments)
+}
+
+#[test]
+fn a_comment_is_posted_once_with_its_marker_and_a_retry_finds_it() {
+    let github = commenting(vec![json!({"id": 1, "body": "a human comment"})]);
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+
+    let first = write(&client, &GitHubWrite::Question);
+    let retry = write(&client, &GitHubWrite::Question);
+
+    assert_eq!(first.expect("posted"), Written::Created);
+    assert_eq!(retry.expect("found"), Written::Found);
+    let marker = super::marker(&run_id(), CommandId(7));
+    assert_eq!(
+        github.comment_bodies(),
+        ["a human comment".to_owned(), format!("{TEXT}\n\n{marker}")],
+        "one comment, with the marker at its end"
+    );
+    assert_eq!(
+        cap.count(&managed(), super::UtcDay::of(NOW)),
+        1,
+        "the retry is not a new write"
+    );
+    let received = github.received();
+    let calls: Vec<(Method, &str)> = received
+        .iter()
+        .map(|request| (request.method, request.path.as_str()))
+        .collect();
+    let page = "/repos/mechanema/krixis/issues/14/comments?per_page=100&page=1";
+    assert_eq!(
+        calls,
+        [
+            (Method::Get, "/repos/mechanema/krixis/installation"),
+            (Method::Post, "/app/installations/22/access_tokens"),
+            (Method::Get, page),
+            (Method::Post, COMMENTS),
+            (Method::Delete, "/installation/token"),
+            (Method::Get, "/repos/mechanema/krixis/installation"),
+            (Method::Post, "/app/installations/22/access_tokens"),
+            (Method::Get, page),
+            (Method::Delete, "/installation/token"),
+        ]
+    );
+    assert_eq!(
+        received[1].body,
+        Some(json!({"repositories": ["krixis"], "permissions": {"issues": "write"}}))
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(received[3].header("authorization"), Some(bearer.as_str()));
+}
+
+#[test]
+fn the_notice_is_a_comment_too_with_the_marker_of_its_own_command() {
+    let github = commenting(Vec::new());
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+    let notice = GitHubWrite::Notice {
+        phase: Phase::Closed(CloseReason::Unanswered),
+    };
+
+    let question = write_with_key(&client, &GitHubWrite::Question, CommandId(1));
+    let notice = write_with_key(&client, &notice, CommandId(2));
+
+    assert_eq!(question.expect("posted"), Written::Created);
+    assert_eq!(
+        notice.expect("posted"),
+        Written::Created,
+        "another command has another marker"
+    );
+    assert_eq!(github.comment_bodies().len(), 2);
+    assert_eq!(cap.count(&managed(), super::UtcDay::of(NOW)), 2);
+}
+
+#[test]
+fn the_marker_is_looked_for_on_every_page_of_a_long_issue() {
+    let marker = super::marker(&run_id(), CommandId(7));
+    let mut comments: Vec<Value> = (0..150)
+        .map(|id| json!({"id": id, "body": "a human comment"}))
+        .collect();
+    comments.push(json!({"id": 150, "body": format!("{TEXT}\n\n{marker}")}));
+    let github = commenting(comments);
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+
+    let written = write(&client, &GitHubWrite::Question);
+
+    assert_eq!(written.expect("found"), Written::Found);
+    assert_eq!(github.comment_bodies().len(), 151, "nothing is posted");
+}
+
+#[test]
+fn an_issue_too_long_to_read_is_not_commented() {
+    let comments: Vec<Value> = (0..u64::from(super::MAX_COMMENT_PAGES) * 100)
+        .map(|id| json!({"id": id, "body": "a human comment"}))
+        .collect();
+    let github = commenting(comments);
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+
+    let error = write(&client, &GitHubWrite::Question).expect_err("fails closed");
+
+    assert!(
+        matches!(error, GitHubError::TooManyComments { issue: ISSUE, .. }),
+        "{error:?}"
+    );
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| request.method != Method::Post || !request.path.contains("/issues/")),
+        "no comment is posted"
+    );
+    assert_eq!(
+        github.received().last().map(|request| request.method),
+        Some(Method::Delete),
+        "the token is revoked"
+    );
+}
+
+#[test]
+fn a_comment_without_an_issue_or_a_text_is_refused_before_the_check_point() {
+    let github = commenting(Vec::new());
+    let signer = FakeSigner::default();
+    let cap = MemoryCap::default();
+    let guard = managed_guard(&cap, 5);
+    let client = GitHubClient::new(&github, &signer, &guard, settings());
+    let managed = managed();
+    let run_id = run_id();
+
+    for comment in [
+        None,
+        Some(IssueComment {
+            issue: 0,
+            body: TEXT,
+        }),
+        Some(IssueComment {
+            issue: ISSUE,
+            body: " \n",
+        }),
+    ] {
+        let result = pollster::block_on(client.write(
+            &WriteRequest {
+                run_id: &run_id,
+                key: CommandId(7),
+                write: &GitHubWrite::Question,
+                managed: &managed,
+                base: None,
+                comment,
+            },
+            NOW,
+        ));
+
+        assert!(
+            matches!(result, Err(GitHubError::MissingComment { .. })),
+            "{comment:?}: {result:?}"
+        );
+    }
+    assert!(github.received().is_empty());
+    assert_eq!(
+        cap.count(&managed, super::UtcDay::of(NOW)),
+        0,
+        "no slot is taken"
+    );
 }
 
 #[test]
@@ -372,27 +674,6 @@ fn a_pull_request_mints_a_token_on_the_managed_repository_and_checks_its_ruleset
     assert_eq!(
         received[1].body,
         Some(json!({"repositories": ["krixis"], "permissions": {"pull_requests": "write"}}))
-    );
-}
-
-#[test]
-fn a_comment_gets_issues_write_on_the_managed_repository() {
-    let github = with_token(
-        FakeGitHub::default(),
-        "mechanema/krixis",
-        22,
-        &json!({"issues": "write", "metadata": "read"}),
-    );
-    let signer = FakeSigner::default();
-    let guard = AllowAll::default();
-    let client = GitHubClient::new(&github, &signer, &guard, settings());
-
-    let error = write(&client, &GitHubWrite::Question).expect_err("not built");
-
-    assert!(error.to_string().contains("#14"), "{error}");
-    assert_eq!(
-        github.received()[1].body,
-        Some(json!({"repositories": ["krixis"], "permissions": {"issues": "write"}}))
     );
 }
 
@@ -538,6 +819,7 @@ fn a_pull_request_without_a_base_branch_is_refused_before_any_request() {
                 write: &GitHubWrite::OpenPullRequest { draft: false },
                 managed: &managed,
                 base,
+                comment: None,
             },
             NOW,
         ));

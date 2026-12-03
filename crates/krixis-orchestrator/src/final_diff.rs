@@ -70,6 +70,8 @@ mod tests {
             allowed_paths: vec!["src/**".to_owned()],
             forbidden_paths: Vec::new(),
             overrides: Vec::new(),
+            repository: None,
+            issue: None,
         }
     }
 
