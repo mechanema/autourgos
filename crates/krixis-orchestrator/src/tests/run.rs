@@ -211,3 +211,38 @@ fn a_call_whose_estimate_passes_the_budget_is_never_made() {
     assert_eq!(run.phase(), Phase::Escalated(EscalationReason::Budget));
     assert_eq!(run.spent(), Cost(10), "only the triage is charged");
 }
+
+#[test]
+fn the_pull_request_review_gate_never_reads_a_cut_patch() {
+    // Arrange: a patch longer than the context of the decision gates.
+    let mut harness = Harness::new(ReplayClient::new(happy_replies()), confident_decider());
+    harness.settings.context_limit = krixis_agent::OutputLimit::new(64);
+    harness.start(config());
+
+    // Act
+    harness.run_to_rest();
+
+    // Assert: the gate is never asked, and the run escalates once the retries run out.
+    let snapshot = harness.snapshot();
+    assert_eq!(
+        snapshot.run.as_ref().map(krixis_core::run::Run::phase),
+        Some(Phase::Escalated(EscalationReason::CommandRetries))
+    );
+    assert!(
+        harness
+            .artifacts
+            .keys()
+            .iter()
+            .all(|key| !key.ends_with("-pr_review.json")),
+        "no pull request review should be recorded: {:?}",
+        harness.artifacts.keys()
+    );
+    let last = snapshot
+        .context
+        .and_then(|context| context.last_error)
+        .expect("the failure should be stored");
+    assert!(
+        last.message.contains("never reviews a cut patch"),
+        "{last:?}"
+    );
+}

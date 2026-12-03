@@ -458,10 +458,20 @@ where
                     .await
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("the patch {key} is not stored"))?;
-                let patch = String::from_utf8_lossy(&patch);
+                // Never a cut patch: an answer on part of the patch could pass what the gate never
+                // read. A patch above the limit fails the call, and the run escalates once its
+                // retries run out.
+                let limit = self.settings.context_limit.max_bytes();
+                if patch.len() > limit {
+                    return Err(format!(
+                        "the patch {key} has {} bytes, more than the {limit} bytes that the pull \
+                         request review gate reads: the gate never reviews a cut patch",
+                        patch.len()
+                    ));
+                }
                 let mut material = material
                     .with_section("plan", plan_text(snapshot)?)
-                    .with_section("patch", self.settings.context_limit.cut(&patch));
+                    .with_section("patch", String::from_utf8_lossy(&patch));
                 if let Some(TurnOutcome::Review(review)) = snapshot
                     .conversation(Agent::Critic)
                     .and_then(Conversation::outcome)

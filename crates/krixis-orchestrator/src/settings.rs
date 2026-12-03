@@ -32,7 +32,8 @@ pub struct Settings {
     /// The largest tool output that a `tool_result` block holds, until the context strategy of
     /// issue #22 replaces it.
     pub output_limit: OutputLimit,
-    /// The largest text of a finding, and of a patch or a log in the context of a decision gate.
+    /// The largest text of a finding, cut beyond it, and the largest patch that the pull request
+    /// review gate reads: a longer patch is never cut for it, the call fails instead.
     pub context_limit: OutputLimit,
     /// The limits of the sandbox calls, and the rate that turns their run time into a cost.
     pub sandbox: SandboxSettings,
