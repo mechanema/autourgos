@@ -15,3 +15,55 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# Native only, never Wasm: the local runner (#23) runs the sandbox agent in process, with tokio and axum. The library
+# holds the local ports and the driver of the loop, so that the integration tests and the evaluation harness (#34)
+# reuse them; the binary is the command-line tool.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "krixis"
+path = "src/main.rs"
+
+[dependencies]
+# The body of each request to the router of the sandbox agent, in process. The version that
+# krixis-sandbox-agent pins.
+axum = { version = "0.8.9", default-features = false }
+# The command line: `krixis run --local`. clap v4.6.10, the latest release on 2026-12-03.
+clap = { version = "4.6.10", features = ["derive"] }
+# Reads the body of each answer of the router. The version that krixis-sandbox-client tests with.
+http-body-util = "0.1.5"
+# The recorded model responses (ReplayClient) and the Messages API types.
+krixis-agent = { path = "../krixis-agent" }
+# The run identifiers, the run state machine types, the units and the run limits.
+krixis-core = { path = "../krixis-core" }
+# The mock decider of the decision gates.
+krixis-decider = { path = "../krixis-decider" }
+# The loop of the run, its ports, its settings and the final diff gate.
+krixis-orchestrator = { path = "../krixis-orchestrator" }
+# The sandbox agent, run in process on a temporary workspace: its server feature (the default) brings the router.
+krixis-sandbox-agent = { path = "../krixis-sandbox-agent" }
+# The typed client of the agent protocol, without the `container` feature: no `worker` crate in a native binary.
+krixis-sandbox-client = { path = "../krixis-sandbox-client", default-features = false }
+# The local configuration and the rows of the run storage and of the run index.
+serde = { version = "1.0.229", features = ["derive"] }
+# The JSON of the inputs, of the run storage and of the run index.
+serde_json = "1.0.154"
+# The temporary workspace and state directory of the sandbox agent, and the atomic writes of the stores.
+tempfile = "3.27.0"
+# Derives the error types.
+thiserror = "2.0.21"
+# The runtime of the run: one thread, since the ports of the loop have no Send bound, and the timers between wakes.
+# The version that krixis-sandbox-agent pins.
+tokio = { version = "1.54.1", features = ["rt", "time"] }
+# `oneshot` sends each request to the router, with no socket. The version that krixis-sandbox-client tests with.
+tower = { version = "0.5.3", features = ["util"] }
+# Events of the runner.
+tracing = "0.1.44"
+# Writes the events of the loop to standard error. The version that krixis-sandbox-agent pins.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+# Assertions that print a readable diff.
+similar-asserts = "2.0.0"
