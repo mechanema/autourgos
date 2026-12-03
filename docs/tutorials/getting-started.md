@@ -10,8 +10,8 @@
 
 A local build of the `krixis` command-line tool, with its tests passing.
 
-Krixis is at its start. The binary only prints its name and version: the factory that turns an intent into a pull
-request is not built yet. This tutorial gets your machine ready for the work that follows.
+Krixis is at its start: the factory that turns an intent into a pull request is not complete yet. This tutorial gets
+your machine ready for the work that follows.
 
 ## Prerequisites
 
@@ -55,8 +55,8 @@ You should see its name and version:
 krixis 0.1.0
 ```
 
-The version comes from `Cargo.toml`, so yours can be newer. The binary reads no argument yet: it prints the same line
-whatever you pass to it.
+The version comes from `Cargo.toml`, so yours can be newer. With no command, the binary prints this line. Its one
+command, `krixis run --local`, runs an intent on your machine: see [Next Steps](#next-steps).
 
 ## Step 4: Run the Tests
 
@@ -66,17 +66,22 @@ Run the test suite:
 make test
 ```
 
-The `test` target runs `cargo test --workspace --all-features`. One test, `prints_name_and_version`, starts the binary
-and checks the line it prints. Among the results of the other crates, which have no test yet, the output shows:
+The `test` target runs `cargo test --workspace --all-features`. Each test target prints its tests, then a line that
+starts with `test result: ok.`. Among them, the tests of the binary start it: `prints_name_and_version` checks the line
+it prints, and the others run `krixis run --local` on a fixture. Their results show:
 
 ```text
-running 1 test
+running 5 tests
 test prints_name_and_version ... ok
+test run_needs_local ... ok
+test run_local_needs_an_explicit_sandbox ... ok
+test run_local_refuses_github_writes ... ok
+test run_local_stops_at_the_patch_and_writes_the_artifacts ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
 ```
 
-The time on the last line changes from one run to the next.
+The tests run in parallel, so their order and the time on the last line change from one run to the next.
 
 ## What You've Accomplished
 
@@ -88,8 +93,8 @@ toolchain that Krixis accepts.
 - [Check your changes before a pull request](../how-to/check-your-changes.md), to contribute.
 - [Command-line interface](../reference/cli.md), for what the command does today and what is planned.
 - [Architecture](../explanation/architecture.md), to understand what Krixis will become.
-- The first tutorial that turns an intent into a patch needs the local runner, `krixis run --local`. It does not
-  exist yet. [#23] tracks it.
+- [Run an intent locally](../how-to/run-an-intent-locally.md), to turn a fixture intent into a patch with
+  `krixis run --local` ([#23]).
 
 ## Troubleshooting
 

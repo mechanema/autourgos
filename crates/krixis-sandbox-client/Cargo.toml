@@ -12,6 +12,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["container"]
+# The Cloudflare Container of the run's Durable Object, through workers-rs. Without it, the crate holds the client and
+# its transport trait only, and pulls no `worker` crate: the native local runner (#23) brings its own transport.
+container = ["dep:worker"]
+
 [dependencies]
 # The wire protocol only: the server feature pulls tokio and axum, which do not build for Wasm.
 krixis-sandbox-agent = { path = "../krixis-sandbox-agent", default-features = false }
@@ -19,7 +25,7 @@ serde = "1.0.229"
 serde_json = "1.0.154"
 thiserror = "2.0.21"
 # workers-rs v0.9.0: the version that docs/roadmap.md and ADR-0002 checked for `Container`.
-worker = "0.9.0"
+worker = { version = "0.9.0", optional = true }
 
 [dev-dependencies]
 # The contract tests drive the real agent router, in process.
