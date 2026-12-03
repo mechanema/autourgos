@@ -719,6 +719,14 @@ version = "0.3.0"
 [[package]]
 name = "krixis-policy"
 version = "0.3.0"
+dependencies = [
+ "krixis-core",
+ "krixis-decider",
+ "proptest",
+ "serde_json",
+ "similar-asserts",
+ "thiserror",
+]
 
 [[package]]
 name = "krixis-sandbox-agent"
