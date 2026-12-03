@@ -8,7 +8,7 @@ use core::cell::{Cell, RefCell};
 
 use krixis_agent::{MessagesResponse, ModelClient, ModelSettings, OutputLimit, PriceTable};
 use krixis_core::decision::{Answer, QuestionKind, RubricVersion};
-use krixis_core::gate::{Gate, HardGateOutcome};
+use krixis_core::gate::Gate;
 use krixis_core::id::{EventId, Login, RunId};
 use krixis_core::run::{KillSwitch, Limits, Retries, RunConfig, Start};
 use krixis_core::units::{Cost, DurationMs, Timestamp};
@@ -23,7 +23,6 @@ use krixis_sandbox_agent::protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::final_diff::FinalDiff;
 use crate::intent::Intent;
 use crate::orchestrator::{Orchestrator, Ports, Report};
 use crate::ports::{ArtifactError, ArtifactStore, Clock, Sandbox, SandboxError, Stored};
@@ -281,7 +280,10 @@ impl Sandbox for TestSandbox {
             .content
             .to_bytes()
             .expect("the content should decode");
-        let text = String::from_utf8(bytes).expect("the content should be text");
+        let mut text = String::from_utf8(bytes).expect("the content should be text");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
         let written = u64::try_from(text.len()).expect("the file should be short");
         self.files.borrow_mut().insert(request.path.clone(), text);
         Ok(WriteResponse {
@@ -296,10 +298,27 @@ impl Sandbox for TestSandbox {
             .files
             .borrow()
             .iter()
-            .map(|(path, text)| format!("+++ b/{path}\n+{text}\n"))
+            .map(|(path, text)| new_file(path, text))
             .collect();
         Ok(patch.into_bytes())
     }
+}
+
+/// The section of a patch that adds `path` with `text`, as `git diff --binary --full-index` writes
+/// it: every file of the fake workspace is new against the baseline.
+fn new_file(path: &str, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let range = match lines.len() {
+        1 => "1".to_owned(),
+        count => format!("1,{count}"),
+    };
+    let body: String = lines.iter().map(|line| format!("+{line}\n")).collect();
+    format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\nindex {}..{}\n--- /dev/null\n\
+         +++ b/{path}\n@@ -0,0 +{range} @@\n{body}",
+        "0".repeat(40),
+        "2".repeat(40)
+    )
 }
 
 /// A decider whose every call fails, like a Decision Model that cannot be reached.
@@ -467,20 +486,11 @@ pub(crate) fn settings() -> Settings {
         calibrations: Calibrations::new(),
         max_commands_per_wake: 100,
         max_wake_ms: 5 * 60 * 1_000,
-        final_diff: Some(passing_final_diff),
     }
 }
 
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
-}
-
-/// The final diff gate of issue #10, as a test stands it in: every patch passes.
-fn passing_final_diff(_patch: &[u8], _intent: &Intent) -> FinalDiff {
-    FinalDiff {
-        outcome: HardGateOutcome::Pass,
-        reason: None,
-    }
 }
 
 /// The intent of the run.

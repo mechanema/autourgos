@@ -60,12 +60,11 @@
 //!
 //! [`RunPolicy`] adapts `krixis-policy` to [`krixis_agent::PolicyCheck`]: the path checks of issue
 //! #11 and the command allowlist of issue #12. A denied call never reaches the sandbox. A call that
-//! the allowlist marks for review goes to the tool watchdog first.
+//! the allowlist marks for review goes to the tool watchdog first. The final diff gate of issue #10
+//! checks the patch of each `Coding` iteration: [`final_diff::final_diff`].
 //!
 //! # What is not built yet
 //!
-//! - The final diff gate of issue #10: [`final_diff::final_diff`] fails every patch until #10
-//!   replaces it.
 //! - `WriteGitHub` (issues #14 and #15) fails with `CommandFailed` and a clear error.
 //! - The context strategy of issue #22: tool outputs are cut at [`Settings::output_limit`].
 //!

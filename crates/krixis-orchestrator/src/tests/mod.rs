@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The loop, run natively: in-memory storage, recorded model replies, the mock decider and a fake
-//! sandbox.
-//!
-//! The tests live in the crate, not in `tests/`: they replace the final diff gate, which fails every
-//! patch until issue #10, through a field that only test builds have.
+//! sandbox whose patches are written as `git diff` writes them, so that the final diff gate of
+//! `krixis-policy` reads them.
 
 mod crash;
 mod events;

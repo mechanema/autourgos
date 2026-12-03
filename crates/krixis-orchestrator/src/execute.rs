@@ -33,7 +33,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::context::{CommandError, Finding, RunContext, SandboxBaseline};
 use crate::error::LoopError;
-use crate::final_diff::{self, FinalDiffGate};
+use crate::final_diff::final_diff;
 use crate::layout;
 use crate::orchestrator::{Orchestrator, Outcome, Staged};
 use crate::policy::RunPolicy;
@@ -742,7 +742,7 @@ where
             let message = format!("cannot store the patch {key}: {error}");
             return self.failed(dispatch, snapshot, None, message);
         }
-        let verdict = (self.final_diff_gate())(&patch, &context.intent);
+        let verdict = final_diff(&patch, &context.intent);
         let mut context = context.clone();
         if verdict.outcome == HardGateOutcome::Fail {
             let reason = verdict.reason.as_deref().unwrap_or("no reason given");
@@ -764,16 +764,6 @@ where
             },
             error: None,
         }
-    }
-
-    /// The final diff gate that the loop runs on each patch: the one function that the gate of
-    /// issue #10 replaces.
-    fn final_diff_gate(&self) -> FinalDiffGate {
-        #[cfg(test)]
-        if let Some(gate) = self.settings.final_diff {
-            return gate;
-        }
-        final_diff::final_diff
     }
 
     fn exec_request(&self, job_id: JobId, argv: Vec<String>, cwd: Option<String>) -> ExecRequest {

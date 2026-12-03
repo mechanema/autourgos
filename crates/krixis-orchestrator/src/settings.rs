@@ -13,9 +13,6 @@ use krixis_decider::Rubric;
 use krixis_policy::Calibrations;
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-use crate::final_diff::FinalDiffGate;
-
 /// The settings of the loop, the same for every event of a run.
 ///
 /// They hold no secret: the host keeps its credentials in its own ports, such as the gateway token
@@ -56,10 +53,6 @@ pub struct Settings {
     /// minutes of wall time: this bound plus the longest command, such as a model call up to its
     /// gateway timeout, must stay below it. A wake cut by the limit costs a retry of its command.
     pub max_wake_ms: u64,
-    /// The final diff gate of the tests, which pass a patch that the gate of issue #10 would pass.
-    #[cfg(test)]
-    #[serde(skip)]
-    pub(crate) final_diff: Option<FinalDiffGate>,
 }
 
 /// The limits of the sandbox calls.

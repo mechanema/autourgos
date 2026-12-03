@@ -11,7 +11,6 @@ use similar_asserts::assert_eq;
 use super::harness::{
     Harness, confident_decider, config, finish_coding, happy_replies, write_file,
 };
-use crate::final_diff::NOT_BUILT;
 
 #[test]
 fn a_run_goes_from_the_intent_to_the_stored_patch() {
@@ -103,9 +102,10 @@ fn a_run_goes_from_the_intent_to_the_stored_patch() {
 }
 
 #[test]
-fn until_issue_10_the_final_diff_gate_sends_every_patch_back_then_escalates() {
-    // Arrange: one remediation round, and a Coder that writes a new patch each turn.
-    let mut harness = Harness::new(
+fn the_final_diff_gate_sends_a_patch_outside_the_scope_back_then_escalates() {
+    // Arrange: a command of the workspace left a file outside `allowed_paths`, which no tool call
+    // check saw; one remediation round, and a Coder that writes a new patch each turn.
+    let harness = Harness::new(
         ReplayClient::new(vec![
             super::harness::submit_plan("toolu_plan"),
             write_file("toolu_write_1", "src/lib.rs", "pub fn greet() {}"),
@@ -115,7 +115,11 @@ fn until_issue_10_the_final_diff_gate_sends_every_patch_back_then_escalates() {
         ]),
         confident_decider(),
     );
-    harness.settings.final_diff = None;
+    harness
+        .sandbox
+        .files
+        .borrow_mut()
+        .insert("docs/notes.md".to_owned(), "notes\n".to_owned());
     let mut config = config();
     config.limits = Limits {
         remediation_rounds: 1,
@@ -139,14 +143,16 @@ fn until_issue_10_the_final_diff_gate_sends_every_patch_back_then_escalates() {
         context
             .findings
             .iter()
-            .any(|finding| finding.agent == Agent::Coder && finding.text.contains(NOT_BUILT)),
+            .any(|finding| finding.agent == Agent::Coder
+                && finding.text.contains("final diff gate")
+                && finding.text.contains("docs/notes.md")),
         "the Coder should read why the final diff gate failed: {:?}",
         context.findings
     );
     let second_turn = harness.model.requests()[3].clone();
     let task = serde_json::to_string(&second_turn.messages).expect("messages should serialize");
     assert!(
-        task.contains("issue #10"),
+        task.contains("docs/notes.md"),
         "the next turn of the Coder should hold the reason of the final diff gate"
     );
 }
