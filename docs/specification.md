@@ -139,21 +139,56 @@ Where they run on Cloudflare, and which Worker binds what:
 
 ### Ingress Worker and Queue
 
-Decided by [ADR-0003]. Proposed in [#20].
+Decided by [ADR-0003]. Built in [#20].
 
-- `krixis-ingress` is a Worker of its own. It checks the webhook signature, the kill switch, the event, the
-  repository and the sender, then enqueues the intent. [GitHub Integration](#9-github-integration) gives the order.
-- It answers GitHub at once. GitHub expects a `2XX` answer within 10 seconds ([ADR-0003]).
-- A Cloudflare Queue sits between the ingress and the orchestrator ([#20]). The queue consumer, in `krixis-worker`,
-  delivers each message to the run's Durable Object.
+- `krixis-ingress` is a Worker of its own. It serves one route, `POST /github/webhook`, and answers `404` to any other
+  request. It checks the webhook signature, the kill switch, the event, the repository and the sender, then enqueues
+  the intent. [Triggers and Authorization](#triggers-and-authorization) gives the order and the statuses.
+- It answers GitHub at once, once the message is on the queue. GitHub expects a `2XX` answer within 10 seconds
+  ([ADR-0003]). A label trigger costs at most four GitHub requests, all to the role lookup App, and only when the
+  static allow-list does not name the sender.
+- A Cloudflare Queue, `krixis-intake`, sits between the ingress and the orchestrator ([#20]). Only the ingress has its
+  producer binding, `INTAKE`. The queue consumer, in `krixis-worker`, delivers each message to the run's Durable
+  Object.
+- The message is the `IntakeMessage` of `krixis-core`, as JSON text, sent with the `text` content type: the fields of
+  [`intent.json`](#intentjson) that the ingress knows. A message holds 128 KB at most, where 1 KB is 1,000 bytes and
+  about 100 bytes of metadata count
+  ([Queues: limits](https://developers.cloudflare.com/queues/platform/limits/)). The documentation does not say how a
+  string is counted, so the ingress refuses a message above 63,000 bytes of UTF-8, half the limit, and answers `413`.
 - A queue consumer retries a failed message 3 times by default (`max_retries`), with an optional delay (`retry_delay`).
   After the last retry, the message goes to a dead-letter queue if one is configured, and is deleted otherwise. When one
   message of a batch fails, the whole batch is retried, unless messages were acknowledged one by one
   ([Queues: batching and retries], [Queues: dead letter queues]).
 - `workers-rs` supports queue consumers behind its `queue` feature (`#[event(queue)]`), and retries with a delay
   (`QueueRetryOptions`) ([workers-rs `worker-macros`], [workers-rs `queue.rs`]).
-- [#20] proposes retries with backoff and a dead-letter queue. A delivery that arrives twice does no harm: the `run_id`
-  names the Durable Object, and the Durable Object drops an event it already applied ([ADR-0001]).
+- **The consumer.** It reads each message of a batch alone, as raw text, and acknowledges or retries it alone, so one
+  failure never retries the others, and its handler never fails. For each message, it builds the `Intent` and the
+  `Start` of the loop, then posts a `start` delivery to `POST /events` of the Durable Object named by the `run_id`,
+  with the delivery id as the event id:
+  - the Durable Object answers `2XX`, a duplicate included: the message is acknowledged;
+  - no answer, `429` or `5XX`, or settings that give the repository no scope: the message is retried after 15
+    seconds, then twice as long each time, up to 15 minutes;
+  - a message that is not an intake message, or a `4XX` that a retry cannot change: the message is retried at once.
+- **The dead-letter queue.** `max_retries` is 8 and `retry_delay` 15 seconds, the delay of a batch whose handler
+  failed. A message that fails 9 times goes to `krixis-intake-dlq`, after about 46 minutes of retries, and stays there
+  4 days without a consumer ([Queues: dead letter queues]). A malformed message cannot loop: it reaches the dead-letter
+  queue after 9 quick attempts, and stays there for an operator.
+- **Scope and limits.** The consumer takes the `allowed_paths`, the `forbidden_paths` and the `RunConfig` of an
+  issue-triggered run from its own settings, the `KRIXIS_INTAKE_SETTINGS` variable: one entry per managed repository,
+  compared without case, with a `RunConfig` for all repositories and an optional one per repository. They bound what a
+  run may change and spend, so they come from the operator, never from the issue, which anyone may write, nor from the
+  ingress, which holds only what authorizes a trigger. An entry with no `allowed_paths` fails the settings, since every
+  change would be denied. A repository with no entry starts no run: its messages are retried, then reach the
+  dead-letter queue, where the operator can replay them once the entry exists.
+- A delivery that arrives twice does no harm: the `run_id` names the Durable Object, and the Durable Object drops an
+  event it already applied ([ADR-0001]). Two copies that arrive at once both write `intent.json` to R2, with the same
+  content, then the second is dropped when its transition is applied, since the loop checks the event id again with
+  no `await` before it commits.
+- **The role lookup App.** The ingress mints its tokens with a thin client of its own: a JWT signed with Web Crypto, an
+  installation token for the one repository with `metadata: read` and nothing else, checked before use, the
+  `role_name` of the sender, then the revocation of the token. It copies the token client of `krixis-orchestrator`,
+  whose headers and reply check are private to that crate and whose permissions have no `metadata`, and does not
+  depend on the run loop.
 
 ### Run Orchestrator
 
@@ -1225,16 +1260,16 @@ Every artifact records the time and identifiers that the Durable Object passed i
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `run_id`                           | The run identifier ([#20]).                                                                                                |
 | `source`                           | `label`, `schedule` or `command`.                                                                                          |
-| `delivery_id`                      | The `X-GitHub-Delivery` header of the triggering delivery, for a label ([#20]).                                            |
+| `delivery_id`                      | The `X-GitHub-Delivery` header of the triggering delivery, in lowercase, for a label ([#20]).                              |
 | `repository`                       | Owner and name. It must be in `managed_repositories` ([ADR-0003]).                                                         |
 | `issue`                            | Number, title and body. Title and body are untrusted.                                                                      |
 | `requester`                        | Login of the sender of the label event ([ADR-0003]).                                                                       |
-| `authorized_by`                    | The rule that allowed the sender: static allow-list or repository role ([ADR-0003]).                                       |
-| `base`                             | Default branch and target commit ([#7]).                                                                                   |
-| `allowed_paths`, `forbidden_paths` | Scope of the change ([#10], [#11]).                                                                                        |
+| `authorized_by`                    | The rule that allowed the sender: `allow_list`, or `repository_role` with its `role` ([ADR-0003], [#20]).                  |
+| `base`                             | Default branch, from the payload of the trigger ([#20]), and target commit ([#7]).                                         |
+| `allowed_paths`, `forbidden_paths` | Scope of the change ([#10], [#11]), from the settings of the queue consumer ([#20]).                                       |
 | `overrides`                        | Entries of the built-in forbidden list that a maintainer lifted for one path each, in this run, with who and when ([#11]). |
-| `limits`                           | Budget, maximum duration, plan attempts, remediation rounds ([#19]).                                                       |
-| `received_at`                      | When the ingress accepted the trigger.                                                                                     |
+| `limits`                           | Budget, maximum duration, plan attempts, remediation rounds ([#19]), from the settings of the queue consumer.              |
+| `received_at`                      | When the ingress accepted the trigger, in milliseconds since the Unix epoch.                                               |
 
 ### `plan.json`
 
@@ -1288,15 +1323,29 @@ runs/<run_id>/
 
 ### `run_id`
 
-Proposed in [#20].
+Built in [#20], for the label trigger.
 
 - A `run_id` starts with `krixis-` and uses only `[a-z0-9-]`, so it is safe in R2 keys.
-- It is derived from the trigger, for example a digest of the repository, the issue and the delivery id. The digest and
-  the inputs for schedules and commands are open.
-- It names the run's Durable Object through `id_from_name`, so creating the same run twice reaches the same object
-  ([ADR-0001]).
-- A redelivered webhook keeps the same `X-GitHub-Delivery` header, so a redelivery does not start a second run
+- It is derived from the trigger. The `run_id` of a label trigger is `krixis-` and the first 32 lowercase hexadecimal
+  digits, 128 bits, of the SHA-256 digest of five lines joined by `\n`: `krixis-run-id/v1`, `label`, `<owner>/<name>` in
+  lowercase, the issue number in decimal, and the `X-GitHub-Delivery` header in lowercase. For example, issue 42 of
+  `mechanema/krixis` delivered as `72d3162e-cc78-11e3-81ab-4c9367dc0958` is
+  `krixis-9081e9644185d1153ebede846efaad8f`.
+  - The first line versions the digest, and the second names the kind of trigger, so a schedule or a command never
+    shares the id of a label.
+  - No line can hold `\n`: the ingress checks the repository as GitHub names one, and the delivery id as 1 to 64
+    hexadecimal digits and hyphens, before the digest. Two different triggers never digest the same lines.
+  - GitHub compares owners and names without case, and a delivery id is a GUID: lowercase gives each one value.
+  - Among a billion runs, the chance that two share 128 bits is about 10^-21.
+- The inputs of schedules and commands are open: a schedule has no delivery id, and the command surface has no ADR
   ([ADR-0003]).
+- It names the run's Durable Object through `id_from_name`, so creating the same run twice reaches the same object
+  ([ADR-0001]). The event id of the start is the delivery id, so the object drops a redelivered start.
+- A redelivered webhook keeps the same `X-GitHub-Delivery` header, so a redelivery does not start a second run
+  ([ADR-0003]). Applying the label again is a new delivery, so a new run.
+- The signature covers the body, not the headers. Whoever holds a signed delivery, such as an administrator of the
+  webhook who reads its delivery log, can send it again under another `X-GitHub-Delivery` header and start a second
+  run for the same trigger, as the same requester. This is open: see [Open Questions](#13-open-questions).
 
 ## 9. GitHub Integration
 
@@ -1304,19 +1353,47 @@ Decided by [ADR-0003]. Proposed in [#14] and [#15].
 
 ### Triggers and Authorization
 
-Decided by [ADR-0003]. The ingress handles each delivery in this order. An error at any step denies, and nothing is
-enqueued.
+Decided by [ADR-0003]. Built in `krixis-ingress` ([#20]). The ingress handles each delivery in this order. An error at
+any step denies, and nothing is enqueued.
 
 1. Read the raw body. Verify `X-Hub-Signature-256` with the webhook secret, in constant time. Answer `401` to a missing
-   or wrong signature, before any JSON parsing.
-2. Check the kill switch ([#16]).
+   or wrong signature, before any JSON parsing. The check is HMAC-SHA256 in pure Rust (`hmac` 0.13.0 and `sha2`
+   0.11.3), whose `verify_slice` compares in constant time, so the native tests run the code of the Worker, against
+   the test vector of
+   [GitHub: validating webhook deliveries](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).
+2. Check the kill switch ([#16]). Until [#16] decides where it lives, it is the `KRIXIS_KILL_SWITCH` variable, read as
+   `krixis-worker` reads it: only `off` lets a delivery in.
 3. Keep only `issues` with `labeled` and the label `krixis/run`, and `issue_comment` with `created`. Answer `2XX` and
    drop every other event.
-4. Check that the repository is in `managed_repositories`.
-5. Deny the factory's own GitHub App and bot account.
+4. Check that the repository is in `managed_repositories`, ignoring case. The ingress keeps its own copy, in the
+   `KRIXIS_INGRESS_SETTINGS` variable.
+5. Deny the factory's own GitHub App and bot account: the logins of `factory_logins` in the same variable, such as
+   `<slug>[bot]`, compared without case. Settings without them are invalid, so step 5 always runs.
 6. Authorize the sender.
 7. Enqueue the normalized intent, with the requester's login, the rule that allowed it and the delivery id. Answer
    `2XX`.
+
+| Outcome                                                                     | Status |
+| --------------------------------------------------------------------------- | ------ |
+| The intent is enqueued                                                      | `202`  |
+| The kill switch is on, another event, an unmanaged repository               | `200`  |
+| A denied sender, the factory, a comment checked and not delivered           | `200`  |
+| A signed body that is not the payload of its event, no valid delivery id    | `400`  |
+| A missing or wrong signature                                                | `401`  |
+| A queue message too large                                                   | `413`  |
+| A secret, the settings, the role lookup App or the queue binding is missing | `500`  |
+| The role lookup failed: no reply, another status, a token that reaches more | `502`  |
+| The queue refused the message                                               | `503`  |
+
+The errors show in the delivery log of the webhook. GitHub does not redeliver a failed delivery on its own, so an
+operator redelivers it once the cause is fixed, and the redelivery names the same run. The headers of a delivery are
+not signed: the ingress logs them only once the signature holds.
+
+**Comments.** A `created` comment is checked up to step 6, then logged and dropped: how a comment finds its run is
+open, see [Waiting for a Human](#waiting-for-a-human). A comment on an issue without the label `krixis/run` is dropped
+before step 6, since no run waits there, so the comments of strangers cost no role lookup. Step 6 then reads whether
+the author is a maintainer: on the static maintainer list, or with the Maintain or Admin role. Whether the author is the
+requester needs the run of the comment.
 
 **Labels.** The trigger label is `krixis/run`. Every GitHub label that the factory defines or applies follows the
 form `krixis/<name>`.
@@ -1330,6 +1407,13 @@ form `krixis/<name>`.
 
 A sender of type `Bot` or `Organization` passes only through the static allow-list. Repositories owned by a personal
 account rely on the static allow-list until their `role_name` values are confirmed.
+
+The ingress reads the role through the role lookup App, never the factory's App: a JWT, an installation token for the
+one repository with `metadata: read` only, then the permission of the sender. A `404` is a sender that is not a
+collaborator, so a denial. GitHub documents `role_name` only as the name of the assigned role, with the example
+`admin`. Until the other strings are confirmed ([ADR-0003], follow-up 1), the check accepts exactly `triage`, `write`,
+`maintain` and `admin`, and denies any other string. No call is made for a sender that the allow-list names, for a bot
+or an organization, or on a repository that no organization owns.
 
 **Who may resume a run.** The requester or a maintainer. See [Waiting for a Human](#waiting-for-a-human).
 
@@ -1746,7 +1830,7 @@ Every issue below is open. Its proposal is described in the sections above, and 
 | [#17] | Hash chain, bucket locks or both. Retention values. Redaction rules for exports.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | [Audit Trail](#audit-trail-and-retention)                         |
 | [#18] | The calibrated thresholds of each provider, model and rubric version ([#50]). The full question list of each rubric, and how many questions one call may carry ([#50], [#21]). The maintainer's review of the departures listed in [Resolution of #18](#resolution-of-18).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | [Decision Gates](#decision-gates)                                 |
 | [#19] | The maintainer's answer on [Removing the Label](#removing-the-label). The default budget and maximum duration. The number of command retries and their delays. How a resume comment or a label removal finds its run: the `run_id` digests the label's delivery id, and each of these events has its own.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | [Run Lifecycle](#6-run-lifecycle)                                 |
-| [#20] | The digest and its inputs for each trigger kind. Retry, backoff and dead-letter settings. Where an issue-triggered intent gets its `allowed_paths`, `forbidden_paths` and budget.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`run_id`](#run_id)                                               |
+| [#20] | Settled in [`run_id`](#run_id) and [Ingress Worker and Queue](#ingress-worker-and-queue): the digest of a label (SHA-256 of a versioned, lowercased repository, issue and delivery id, 128 bits); retries that double from 15 seconds to 15 minutes, `max_retries` 8, then `krixis-intake-dlq`; the scope and the `RunConfig` of an issue-triggered run come from `KRIXIS_INTAKE_SETTINGS` of the consumer, per repository. Open: the inputs of schedules and commands; how a comment finds its run, so no comment is delivered; `X-GitHub-Delivery` is not signed, so the holder of a signed delivery can send it again under another id and start a second run; the `role_name` strings of the base roles; one token client instead of two; `intent.json` lacks `requester`, `authorized_by`, `delivery_id`, `received_at` and `base` until the `Intent` of the loop holds them.                                              | [`run_id`](#run_id)                                               |
 | [#21] | The bundle size budget, and the crates to avoid.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | [Rust as Wasm in a Worker](#rust-as-wasm-in-a-worker)             |
 | [#22] | The size threshold and the preview size.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | [Agent Context](#agent-context)                                   |
 | [#23] | Settled: `krixis-decider` builds natively as it is, and `krixis-sandbox-client` too, with its `container` module and the `worker` crate behind a default feature that the local runner turns off. Open: a Docker container of the sandbox image, whose agent the runner reaches while the container has no network; the hard gates in a local run, which need the toolchain of the repository and gitleaks owned by root; scripted answers of the mock decider; the `limits` of `intent.json`, which the intent of the loop does not hold, so a local run reads them from its configuration.                                                                                                                                                                                                                                                                                                                                    | [Local Mode](#local-mode)                                         |
