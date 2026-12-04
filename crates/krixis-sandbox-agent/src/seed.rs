@@ -31,8 +31,8 @@
 //! - **One at a time.** A lock covers the whole seed: a retry that arrives while the first attempt
 //!   still extracts waits for it, then answers its result.
 
-use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
@@ -54,6 +54,10 @@ const EXECUTABLE_BITS: u32 = 0o111;
 const MAX_PATH_BYTES: usize = 4096;
 /// The most links that the resolution of one link goes through, as Linux allows (`MAXSYMLINKS`).
 const MAX_LINK_HOPS: usize = 40;
+/// The most components that the resolution of one link walks, every link on its way included.
+const MAX_LINK_STEPS: usize = 4_096;
+/// The most components that the resolution of every link of one archive walks, together.
+const MAX_ARCHIVE_LINK_STEPS: u64 = 1_000_000;
 /// The name of the staging directory, in the state directory of the agent.
 const STAGING: &str = "seed";
 /// The name of the spooled body, in the staging directory.
@@ -354,8 +358,9 @@ fn extract(archive: &Path, tree: &Path, limits: &SeedLimits) -> Result<Counts, S
     // Each target was checked on its own, lexically. A target can still go through another link of
     // the archive, extracted before or after it: each link is resolved again, now that the whole
     // tree is there, following every link on its way.
+    let mut budget = MAX_ARCHIVE_LINK_STEPS;
     for link in &extractor.symlinks {
-        resolve_inside(tree, link)?;
+        resolve_inside(tree, link, &mut budget)?;
     }
     Ok(extractor.counts)
 }
@@ -364,40 +369,66 @@ fn extract(archive: &Path, tree: &Path, limits: &SeedLimits) -> Result<Counts, S
 /// its target is walked one component at a time from the directory of the link, and each link on
 /// the way is replaced by its own target, up to [`MAX_LINK_HOPS`] links. A component that does not
 /// exist ends the walk inside: a dangling link stays in the workspace.
-fn resolve_inside(tree: &Path, relative: &Path) -> Result<(), SeedError> {
+///
+/// The work is bounded: [`MAX_LINK_STEPS`] components for one link, a resolved path of
+/// [`MAX_PATH_BYTES`] at most, and `budget`, the components left for every link of the archive.
+fn resolve_inside(tree: &Path, relative: &Path, budget: &mut u64) -> Result<(), SeedError> {
     let refuse = |reason: &str| {
         SeedError::InvalidArchive(format!(
             "{}: the symbolic link {reason}",
             relative.display()
         ))
     };
-    let mut resolved: Vec<std::ffi::OsString> = relative
-        .parent()
-        .map(|parent| {
-            parent
-                .components()
-                .map(|component| component.as_os_str().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    // The path resolved so far, kept as one buffer, and its depth below the tree.
+    let mut candidate = tree.to_path_buf();
+    let mut depth = 0_usize;
+    if let Some(parent) = relative.parent() {
+        for component in parent.components() {
+            candidate.push(component);
+            depth += 1;
+        }
+    }
     let target = std::fs::read_link(tree.join(relative)).map_err(SeedError::io(format!(
         "cannot read the link {}",
         relative.display()
     )))?;
-    let mut pending: std::collections::VecDeque<std::ffi::OsString> = target
+    let mut pending: VecDeque<OsString> = target
         .components()
         .map(|component| component.as_os_str().to_owned())
         .collect();
     let mut hops = 0_usize;
+    let mut steps = 0_usize;
     while let Some(component) = pending.pop_front() {
+        steps += 1;
+        *budget = budget.saturating_sub(1);
+        if steps > MAX_LINK_STEPS || *budget == 0 {
+            return Err(refuse("takes too many steps to resolve"));
+        }
         match Path::new(&component).components().next() {
             Some(Component::Normal(segment)) => {
-                resolved.push(segment.to_owned());
-                let candidate: PathBuf = resolved
-                    .iter()
-                    .fold(tree.to_path_buf(), |path, part| path.join(part));
-                let is_link = std::fs::symlink_metadata(&candidate)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                candidate.push(segment);
+                depth += 1;
+                if candidate.as_os_str().len() > tree.as_os_str().len() + MAX_PATH_BYTES {
+                    return Err(refuse("resolves to a path that is too long"));
+                }
+                let is_link = match std::fs::symlink_metadata(&candidate) {
+                    Ok(metadata) => metadata.file_type().is_symlink(),
+                    // A missing component, or one under a file: the walk ends inside.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        false
+                    }
+                    Err(error) => {
+                        return Err(SeedError::Io {
+                            what: format!("cannot resolve the link {}", relative.display()),
+                            source: error,
+                        });
+                    }
+                };
                 if !is_link {
                     continue;
                 }
@@ -409,7 +440,8 @@ fn resolve_inside(tree: &Path, relative: &Path) -> Result<(), SeedError> {
                     "cannot read the link {}",
                     candidate.display()
                 )))?;
-                resolved.pop();
+                candidate.pop();
+                depth -= 1;
                 for part in next.components().rev() {
                     if matches!(part, Component::RootDir | Component::Prefix(_)) {
                         return Err(refuse("goes through an absolute link"));
@@ -418,9 +450,11 @@ fn resolve_inside(tree: &Path, relative: &Path) -> Result<(), SeedError> {
                 }
             }
             Some(Component::ParentDir) => {
-                if resolved.pop().is_none() {
+                if depth == 0 {
                     return Err(refuse("leaves the workspace through another link"));
                 }
+                candidate.pop();
+                depth -= 1;
             }
             Some(Component::CurDir) | None => {}
             Some(Component::RootDir | Component::Prefix(_)) => {
@@ -751,6 +785,15 @@ mod tests {
                     header.set_size(content.len() as u64);
                     header.set_cksum();
                     builder.append(&header, *content).expect("should append");
+                }
+                Item::Link(name, target) if target.len() > 100 => {
+                    // A target longer than the ustar field goes in a GNU long link entry.
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_mode(0o777);
+                    header.set_size(0);
+                    builder
+                        .append_link(&mut header, name, target)
+                        .expect("should append a long link");
                 }
                 Item::Link(name, target) => {
                     header.set_entry_type(tar::EntryType::Symlink);
@@ -1102,6 +1145,33 @@ mod tests {
         assert_eq!(
             fs::read(fixture.ws().join("readme")).expect("the chain should resolve"),
             b"v2\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_that_takes_too_many_steps_to_resolve_is_refused() {
+        // Each link points at the next one through a long detour: within the hops, past the steps.
+        let fixture = Fixture::new(SeedLimits::default());
+        let top = |name: &str| format!("{TOP}/{name}");
+        let detour = "d/../".repeat(200);
+        let names: Vec<String> = (0..12).map(|index| top(&format!("l{index}"))).collect();
+        let targets: Vec<String> = (0..12)
+            .map(|index| format!("{detour}l{}", index + 1))
+            .collect();
+        let mut items: Vec<Item<'_>> = names
+            .iter()
+            .zip(&targets)
+            .map(|(name, target)| Item::Link(name, target))
+            .collect();
+        let last = top("l12");
+        items.push(Item::File(&last, b"end\n", 0o644));
+        let deep = tarball(&items);
+
+        let result = fixture.seed(COMMIT, &deep).await;
+
+        assert!(
+            matches!(&result, Err(SeedError::InvalidArchive(message)) if message.contains("too many steps")),
+            "got {result:?}"
         );
     }
 
