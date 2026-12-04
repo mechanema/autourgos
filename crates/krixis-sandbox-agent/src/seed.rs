@@ -16,7 +16,9 @@
 //!   it, and it is stripped. The agent refuses an absolute path, a `.` or `..` segment, a `.git`
 //!   segment in any case, a hard link, a device file, a FIFO, any other entry type, a mode with the
 //!   setuid, setgid or sticky bit, a symbolic link whose target is absolute or leaves the workspace,
-//!   an entry under a symbolic link, and a path that two entries name. A regular file keeps only
+//!   an entry under a symbolic link, and a path that two entries name. Once the whole tree is
+//!   extracted, each link is resolved again through the links on its way, so that a chain of links
+//!   cannot leave the workspace either. A regular file keeps only
 //!   its executable bit: `0755` or `0644`.
 //! - **Caps.** The bytes of the body, the bytes of the decompressed tar stream, and the number of
 //!   entries. The decompressed cap counts the tar headers too, so a decompression bomb stops at
@@ -50,6 +52,8 @@ const SPECIAL_MODE_BITS: u32 = 0o7000;
 const EXECUTABLE_BITS: u32 = 0o111;
 /// The longest path of an entry, in bytes.
 const MAX_PATH_BYTES: usize = 4096;
+/// The most links that the resolution of one link goes through, as Linux allows (`MAXSYMLINKS`).
+const MAX_LINK_HOPS: usize = 40;
 /// The name of the staging directory, in the state directory of the agent.
 const STAGING: &str = "seed";
 /// The name of the spooled body, in the staging directory.
@@ -347,7 +351,84 @@ fn extract(archive: &Path, tree: &Path, limits: &SeedLimits) -> Result<Counts, S
             "the tarball holds no entry".to_owned(),
         ));
     }
+    // Each target was checked on its own, lexically. A target can still go through another link of
+    // the archive, extracted before or after it: each link is resolved again, now that the whole
+    // tree is there, following every link on its way.
+    for link in &extractor.symlinks {
+        resolve_inside(tree, link)?;
+    }
     Ok(extractor.counts)
+}
+
+/// Checks that the symbolic link at `relative`, in the extracted `tree`, resolves inside the tree:
+/// its target is walked one component at a time from the directory of the link, and each link on
+/// the way is replaced by its own target, up to [`MAX_LINK_HOPS`] links. A component that does not
+/// exist ends the walk inside: a dangling link stays in the workspace.
+fn resolve_inside(tree: &Path, relative: &Path) -> Result<(), SeedError> {
+    let refuse = |reason: &str| {
+        SeedError::InvalidArchive(format!(
+            "{}: the symbolic link {reason}",
+            relative.display()
+        ))
+    };
+    let mut resolved: Vec<std::ffi::OsString> = relative
+        .parent()
+        .map(|parent| {
+            parent
+                .components()
+                .map(|component| component.as_os_str().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let target = std::fs::read_link(tree.join(relative)).map_err(SeedError::io(format!(
+        "cannot read the link {}",
+        relative.display()
+    )))?;
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> = target
+        .components()
+        .map(|component| component.as_os_str().to_owned())
+        .collect();
+    let mut hops = 0_usize;
+    while let Some(component) = pending.pop_front() {
+        match Path::new(&component).components().next() {
+            Some(Component::Normal(segment)) => {
+                resolved.push(segment.to_owned());
+                let candidate: PathBuf = resolved
+                    .iter()
+                    .fold(tree.to_path_buf(), |path, part| path.join(part));
+                let is_link = std::fs::symlink_metadata(&candidate)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                if !is_link {
+                    continue;
+                }
+                hops += 1;
+                if hops > MAX_LINK_HOPS {
+                    return Err(refuse("goes through too many links"));
+                }
+                let next = std::fs::read_link(&candidate).map_err(SeedError::io(format!(
+                    "cannot read the link {}",
+                    candidate.display()
+                )))?;
+                resolved.pop();
+                for part in next.components().rev() {
+                    if matches!(part, Component::RootDir | Component::Prefix(_)) {
+                        return Err(refuse("goes through an absolute link"));
+                    }
+                    pending.push_front(part.as_os_str().to_owned());
+                }
+            }
+            Some(Component::ParentDir) => {
+                if resolved.pop().is_none() {
+                    return Err(refuse("leaves the workspace through another link"));
+                }
+            }
+            Some(Component::CurDir) | None => {}
+            Some(Component::RootDir | Component::Prefix(_)) => {
+                return Err(refuse("is absolute"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A read error of the tarball: a cap, or an archive that does not parse.
@@ -931,6 +1012,29 @@ mod tests {
                 tarball(&[Item::Link(&top("src/up"), "../../outside")]),
             ),
             (
+                "a chain of links that leaves",
+                tarball(&[
+                    Item::Dir(&top("sub/")),
+                    Item::Link(&top("sub/up"), ".."),
+                    Item::Link(&top("sub/out"), "up/.."),
+                ]),
+            ),
+            (
+                "a link through a link extracted after it",
+                tarball(&[
+                    Item::Link(&top("escape"), "d/b/../.."),
+                    Item::Dir(&top("d/")),
+                    Item::Link(&top("d/b"), ".."),
+                ]),
+            ),
+            (
+                "a loop of links",
+                tarball(&[
+                    Item::Link(&top("ping"), "pong/x"),
+                    Item::Link(&top("pong"), "ping"),
+                ]),
+            ),
+            (
                 "a file under a link",
                 tarball(&[
                     Item::Dir(&top("real/")),
@@ -978,6 +1082,27 @@ mod tests {
                 "{name}: the workspace stays empty"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_chain_of_links_that_stays_inside_is_extracted() {
+        let fixture = Fixture::new(SeedLimits::default());
+        let top = |name: &str| format!("{TOP}/{name}");
+        let archive = tarball(&[
+            Item::Dir(&top("docs/v2/")),
+            Item::File(&top("docs/v2/README.md"), b"v2\n", 0o644),
+            Item::Link(&top("docs/latest"), "v2"),
+            Item::Link(&top("readme"), "docs/latest/README.md"),
+            Item::Link(&top("dangling"), "docs/latest/missing/../../v2"),
+        ]);
+
+        let result = fixture.seed(COMMIT, &archive).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            fs::read(fixture.ws().join("readme")).expect("the chain should resolve"),
+            b"v2\n"
+        );
     }
 
     #[tokio::test]
