@@ -37,7 +37,7 @@ As an owner of the fork owner account, register a new GitHub App ([GitHub: regis
 | Repository permission "Issues"            | Read and write | The question and the notice, posted as issue comments, and the lookup of a comment that a retry already posted.                              |
 | Repository permission "Metadata"          | Read-only      | Mandatory. It reads the fork and the rulesets of the base branch.                                                                            |
 | Every other permission                    | No access      | Above all "Administration", which edits rulesets and branch protection, and "Workflows". Krixis needs no organization or account permission. |
-| Webhook "Active"                          | Cleared        | The App only authenticates the factory. The webhooks of the ingress are outside this guide.                                                  |
+| Webhook "Active"                          | Cleared        | The App only authenticates the factory. The webhook of the ingress has its own guide (see Related).                                          |
 | "Where can this GitHub App be installed?" | Any account    | A private App installs only on the account that owns it ([GitHub: public or private App]), and the managed repositories belong to others.    |
 
 A public App can be installed by anyone on their own repositories. Such an installation gives Krixis nothing to act on:
@@ -181,7 +181,8 @@ The settings of the loop, the `KRIXIS_RUN_SETTINGS` variable of `krixis-worker`,
 | `managed_repositories` | Each managed repository, as `owner/name`. Krixis compares them without case. Missing or empty, every write is denied.                                 |
 | `daily_write_cap`      | The writes that each managed repository may take on one UTC day: comments, pushes to its fork and pull requests. 20 by default; 0 denies every write. |
 
-Keep `managed_repositories` equal to the list of the ingress and to the selection of step 5.
+Keep `managed_repositories` equal to the list of the ingress
+([Set up the ingress and the intake queue](set-up-the-ingress-and-the-intake-queue.md)) and to the selection of step 5.
 
 The cap of each repository lives in the Durable Object of the `WRITE_CAP` binding, which `wrangler.jsonc` declares with
 its SQLite storage. When a write takes the last slot of the day, or the cap denies one, Krixis logs a JSON line at error
@@ -194,10 +195,11 @@ field to be notified by email, webhook or PagerDuty ([Workers Logs]).
 - The page of each fork says that it is forked from its managed repository, and its Actions are disabled.
 - In the settings of each account, the installation of the App lists only the selected repositories.
 - On each managed repository, the ruleset is Active, its bypass list holds no App, and it requires at least one approval.
-- Once the intent of a run names its repository and its issue, a run whose triage asks for a clarification posts its
-  question as a comment on that issue, once, ending with a hidden `<!-- krixis-write run=... command=... -->` marker.
-  The queue consumer of issue [#20] fills them; until then, deliver an intent with `repository` and `issue` through the
-  development route `POST /dev/runs/<run_id>/events`.
+- A run whose triage asks for a clarification posts its question as a comment on its issue, once, ending with a hidden
+  `<!-- krixis-write run=... command=... -->` marker. The queue consumer of issue [#20] fills the repository and the
+  issue of the intent, once the ingress is set up
+  ([Set up the ingress and the intake queue](set-up-the-ingress-and-the-intake-queue.md)). Without the ingress, deliver
+  an intent with `repository` and `issue` through the development route `POST /dev/runs/<run_id>/events`.
 - A write of a run on a repository outside `managed_repositories` fails with `CommandFailed`, and its error says
   `is not in managed_repositories`.
 - Until issue [#7], a push or a pull request fails with `CommandFailed`, and its error names issue #7.
@@ -239,6 +241,8 @@ raise `daily_write_cap`; if not, look for the run that writes too much.
 - [Specification: Managed Repositories and Daily Write Cap](../specification.md#managed-repositories-and-daily-write-cap):
   the check point of every write, the cap, its alert, and what GitHub rejects.
 - [Specification: Who Holds Which Credential](../specification.md#who-holds-which-credential).
+- [Set up the ingress and the intake queue](set-up-the-ingress-and-the-intake-queue.md): the webhook, the role lookup App
+  and the queue that start each run.
 - [Check your changes before a pull request](check-your-changes.md).
 
 [#7]: https://github.com/mechanema/krixis/issues/7
